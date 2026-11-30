@@ -37,6 +37,7 @@ export default function CustomerMenuSearch({ variant = "desktop" }: CustomerMenu
   const [debouncedQuery, setDebouncedQuery] = useState("");
   const [isOpen, setIsOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState(-1);
+  const [mobileExpanded, setMobileExpanded] = useState(false);
 
   const productsQuery = useQuery({
     queryKey: ["customer-menu-products"],
@@ -116,7 +117,23 @@ export default function CustomerMenuSearch({ variant = "desktop" }: CustomerMenu
 
   return (
     <div ref={searchAreaRef} className={isMobile ? "contents" : "relative min-w-0 shrink-0"}>
-      <label className={`relative block ${isMobile ? "w-full" : "w-32 md:w-36 xl:w-56"}`}>
+      {isMobile && (
+        <button
+          type="button"
+          aria-label={mobileExpanded ? "Close menu search" : "Open menu search"}
+          aria-expanded={mobileExpanded}
+          onClick={() => {
+            setMobileExpanded((open) => {
+              if (!open) window.setTimeout(() => inputRef.current?.focus(), 0);
+              return !open;
+            });
+          }}
+          className="customer-search-icon"
+        >
+          {mobileExpanded ? <X className="h-5 w-5" /> : <Search className="h-5 w-5" />}
+        </button>
+      )}
+      <label className={`relative ${isMobile ? "absolute left-4 right-28 top-full z-[55] mt-2" : "block"} ${isMobile && !mobileExpanded ? "hidden" : "block"} ${isMobile ? "" : "w-32 md:w-36 xl:w-56"}`}>
         <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-katana-muted" aria-hidden="true" />
         <input
           ref={inputRef}

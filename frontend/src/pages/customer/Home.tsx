@@ -90,7 +90,7 @@ export default function Home() {
 
   return (
     <main>
-      <section className="relative overflow-hidden bg-[var(--customer-bg)]">
+      <section className="customer-hero relative overflow-hidden">
         <div className="absolute inset-0 bg-[radial-gradient(circle_at_top_right,rgba(220,38,38,0.18),transparent_40%)] opacity-80" />
         <div className="pointer-events-none absolute inset-0 hidden lg:block">
           <div className="absolute left-12 top-10 h-[calc(100%-7rem)] w-px bg-[color:rgba(15,23,42,0.08)]" />
@@ -111,8 +111,15 @@ export default function Home() {
             <p className="customer-kicker inline-flex items-center gap-2">
               <Sparkles className="h-4 w-4" /> Katana Sushi
             </p>
-            <h1 className="mt-4 font-display text-5xl font-bold leading-[0.95] tracking-tight text-[var(--customer-text)] sm:text-6xl lg:text-7xl">
-              Precision. Craft. Sushi.
+            <h1 className="customer-typing-title mt-4" aria-label="Precision. Craft. Sushi.">
+              <span className="customer-title-line customer-title-line-one" aria-hidden="true">
+                <span className="customer-title-reveal">Precision.</span>
+                <span className="customer-caret customer-caret-one" aria-hidden="true" />
+              </span>
+              <span className="customer-title-line customer-title-line-two" aria-hidden="true">
+                <span className="customer-title-reveal customer-title-gradient">Craft. Sushi.</span>
+                <span className="customer-caret customer-caret-two" aria-hidden="true" />
+              </span>
             </h1>
             <p className="mt-6 text-base leading-relaxed text-[var(--customer-muted)] sm:text-lg">
               A minimal Japanese dining experience in Lumiyap, Divisoria — fresh rolls, curated reservations, and event catering with a futuristic edge.
@@ -121,17 +128,17 @@ export default function Home() {
               <Link className="customer-btn-primary" to="/reserve">
                 Reserve
               </Link>
-              <Link className="customer-btn-secondary bg-[var(--customer-surface)]/90 text-[var(--customer-text)] shadow-lg shadow-black/20 backdrop-blur hover:bg-[var(--customer-surface-2)]" to="/menu">
-                Explore Menu
-              </Link>
-              <Link className="customer-btn-secondary bg-[var(--customer-surface)]/90 text-[var(--customer-text)] shadow-lg shadow-black/20 backdrop-blur hover:bg-[var(--customer-surface-2)]" to="/takeout">
+              <Link className="customer-btn-pickup" to="/takeout">
                 Order Pickup
               </Link>
             </div>
           </div>
 
           <div className="relative z-10">
-            <div className="relative mx-auto flex h-[370px] max-w-[820px] items-center justify-center">
+            <div className="customer-hero-visual relative mx-auto flex max-w-[820px] items-center justify-center">
+              <div className="customer-hero-circle" aria-hidden="true" />
+              <div className="customer-float-pill customer-float-green">Fresh rolls daily</div>
+              <div className="customer-float-pill customer-float-red">Dine-in · Catering · Pickup</div>
               {heroCards.map((card, index) => {
                 const isActive = index === activeHeroIndex;
                 const offset = index - activeHeroIndex;
@@ -185,7 +192,8 @@ export default function Home() {
         </div>
       </section>
 
-      <section className="customer-shell py-14 md:py-16">
+      <section className="customer-experience-section">
+        <div className="customer-shell">
         <div className="mx-auto max-w-3xl text-center">
           <p className="customer-kicker">Choose your experience</p>
           <h2 className="customer-section-title mt-3">Start your visit your way</h2>
@@ -194,17 +202,17 @@ export default function Home() {
           </p>
         </div>
 
-        <div className="mt-10 grid gap-4 md:grid-cols-3">
-          {actions.map((action) => {
+        <div className="mt-10 grid gap-5 lg:grid-cols-3">
+          {actions.map((action, index) => {
             const Icon = action.icon;
 
             return (
               <Link
                 key={action.to}
                 to={action.to}
-                className="group customer-card relative overflow-hidden flex h-full flex-col rounded-3xl border border-[color:var(--customer-border)] bg-[linear-gradient(135deg,var(--customer-surface),var(--customer-surface-2))] p-6 text-left shadow-lg shadow-black/10 transition duration-200 hover:-translate-y-1 hover:border-katana-red/40 hover:shadow-[0_18px_45px_rgba(0,0,0,0.12)]"
+                className={`customer-action-card customer-action-${index} group relative flex h-full flex-col overflow-hidden text-left`}
               >
-                <div className="absolute inset-x-0 top-0 h-2 bg-[#FBC9B3]" />
+                <div className="customer-action-accent" />
                 <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-katana-red/30 bg-katana-red/10 text-[color:var(--customer-text)] transition group-hover:bg-[color:rgba(220,38,38,0.14)] group-hover:text-[color:var(--customer-text)]">
                   <Icon className="h-5 w-5" />
                 </div>
@@ -226,9 +234,11 @@ export default function Home() {
             );
           })}
         </div>
+        </div>
       </section>
 
-      <section className="customer-shell pb-14">
+      <section className="customer-more-section">
+        <div className="customer-shell">
         <div className="text-center">
           <p className="customer-kicker">Experience</p>
           <h2 className="customer-section-title mt-2">More ways to enjoy Katana</h2>
@@ -318,12 +328,14 @@ export default function Home() {
 
           </div>
         </div>
+        </div>
       </section>
 
-      <section className="customer-shell pb-8 sm:pb-14">
+      <section className="customer-gallery-section">
+        <div className="customer-shell">
         <div className="mx-auto mb-4 max-w-2xl text-center sm:mb-6">
-          <p className="customer-kicker">Gallery</p>
-          <h2 className="customer-section-title mt-2">Moments from the kitchen</h2>
+          <p className="customer-kicker customer-gallery-kicker">Gallery</p>
+          <h2 className="customer-section-title customer-gallery-title mt-2">Moments from the kitchen</h2>
           <p className="mt-3 text-base leading-relaxed text-katana-muted">
             A glimpse of the ambiance, plated favorites, and celebration-ready setups that make Katana feel special.
           </p>
@@ -434,9 +446,11 @@ export default function Home() {
             </div>
           </div>
         </div>
+        </div>
       </section>
 
-      <section className="customer-shell pb-4 sm:pb-16">
+      <section className="customer-visit-section">
+        <div className="customer-shell">
         <div className="mb-6 max-w-2xl sm:mb-8">
           <p className="customer-kicker">Visit us</p>
           <h2 className="customer-section-title mt-2">Find us easily</h2>
@@ -446,8 +460,8 @@ export default function Home() {
         </div>
 
         <div className="grid gap-6 lg:grid-cols-[1.1fr_0.9fr] lg:items-start">
-          <div className="overflow-hidden rounded-[1.5rem] p-0 sm:p-0">
-            <div className="aspect-[16/9] w-full overflow-hidden rounded-[1.1rem]">
+          <div className="customer-map-frame">
+            <div className="customer-map-container">
               <iframe
                 title="Katana Sushi location"
                 src="https://www.google.com/maps/embed?pb=!1m18!1m12!1m3!1d31920.127253914365!2d122.1064482!3d6.9478548!2m3!1f0!2f0!3f0!3m2!1i1024!2i768!4f13.1!3m3!1m2!1s0x325087b55f46c7eb%3A0xc5d8675e2f8eb59e!2sLumiyap%20Rd%2C%20Zamboanga%20City!5e0!3m2!1sen!2sph!4v1700000000000"
@@ -473,9 +487,9 @@ export default function Home() {
                 title: "Relaxed dining destination",
                 body: "A comfortable setting that pairs perfectly with a satisfying sushi meal and great company."
               }
-            ].map((item) => (
-              <div key={item.title} className="relative overflow-hidden rounded-[1.25rem] border border-[color:var(--customer-border)] bg-[var(--customer-surface)] p-4 shadow-lg shadow-black/10">
-                <div className="absolute inset-x-0 top-0 h-2 bg-[#FBC9B3]" />
+            ].map((item, index) => (
+              <div key={item.title} className={`customer-info-card customer-info-${index} relative overflow-hidden`}>
+                <div className="customer-info-accent" />
                 <div className="flex items-center gap-3">
                   <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-katana-red/10 text-katana-red">
                     <MapPin className="h-5 w-5" />
@@ -486,6 +500,7 @@ export default function Home() {
               </div>
             ))}
           </div>
+        </div>
         </div>
       </section>
 

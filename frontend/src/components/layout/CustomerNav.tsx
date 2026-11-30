@@ -13,7 +13,9 @@ const navItems = [
 ];
 
 function linkClass(isActive: boolean) {
-  return isActive ? "text-katana-red" : "text-[var(--customer-muted)] hover:text-[var(--customer-text)]";
+  return isActive
+    ? "customer-nav-link is-active"
+    : "customer-nav-link";
 }
 
 export default function CustomerNav({ visible = true }: { visible?: boolean }) {
@@ -28,6 +30,11 @@ export default function CustomerNav({ visible = true }: { visible?: boolean }) {
     document.documentElement.setAttribute("data-theme", theme);
     window.localStorage.setItem("customer-theme", theme);
   }, [theme]);
+
+  useEffect(() => {
+    const saved = window.localStorage.getItem("customer-theme");
+    if (saved === "dark" || saved === "light") setTheme(saved);
+  }, []);
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -60,15 +67,15 @@ export default function CustomerNav({ visible = true }: { visible?: boolean }) {
 
   return (
     <>
-      <nav data-testid="desktop-customer-nav" aria-label="Customer navigation" className="sticky top-0 z-40 hidden border-b border-katana-border/80 bg-[var(--customer-bg)]/90 px-4 py-4 backdrop-blur-xl md:block lg:px-6">
-        <div className="mx-auto grid max-w-6xl grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-x-2 xl:gap-x-6">
+      <nav data-testid="desktop-customer-nav" aria-label="Customer navigation" className="customer-header sticky top-0 z-40 hidden px-4 py-3 lg:block">
+        <div className="customer-header-inner mx-auto grid max-w-[1120px] grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-x-4">
           <NavLink to="/" className="group flex min-w-0 items-center gap-2 xl:gap-3">
             <img
               src="/images/katana-logo.jpg"
               alt="Katana Sushi logo"
-              className="h-10 w-10 rounded-xl object-cover ring-1 ring-katana-red/40 transition group-hover:ring-katana-red"
+              className="h-11 w-11 rounded-[12px] bg-white object-contain p-1"
             />
-            <span className="font-display text-lg font-bold tracking-[0.14em] text-[var(--customer-text)] xl:text-xl xl:tracking-[0.18em]">KATANA</span>
+            <span className="customer-brand font-display text-xl font-bold tracking-[0.24em] text-white">KATANA</span>
           </NavLink>
           <div data-testid="desktop-customer-tabs" className="flex items-center justify-center gap-2 text-[10px] font-bold uppercase tracking-[0.1em] xl:gap-4 xl:text-xs xl:tracking-[0.18em]">
             {navItems.map((item) => (
@@ -82,27 +89,39 @@ export default function CustomerNav({ visible = true }: { visible?: boolean }) {
             <button
               type="button"
               onClick={() => setTheme((current) => (current === "dark" ? "light" : "dark"))}
-              className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-katana-border bg-[var(--customer-surface)] text-[var(--customer-text)] shadow-sm transition hover:border-katana-red hover:text-katana-red"
-              aria-label="Toggle color theme"
+              aria-label="Toggle dark mode"
+              aria-pressed={theme === "dark"}
+              title="Toggle dark mode"
+              className="customer-theme-button"
             >
-              {theme === "dark" ? <SunMedium className="h-4 w-4" /> : <MoonStar className="h-4 w-4" />}
+              {theme === "dark" ? <SunMedium className="h-5 w-5" /> : <MoonStar className="h-5 w-5" />}
             </button>
           </div>
         </div>
       </nav>
 
-      <nav data-testid="mobile-customer-nav" aria-label="Customer navigation" className="sticky top-0 z-40 border-b border-katana-border bg-[var(--customer-bg)]/95 px-4 py-3 backdrop-blur-xl md:hidden">
+      <nav data-testid="mobile-customer-nav" aria-label="Customer navigation" className="customer-header sticky top-0 z-40 px-4 py-3 lg:hidden">
         <div className="mx-auto grid max-w-6xl grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2">
           <NavLink to="/" className="group flex min-w-0 items-center gap-2">
             <img
               src="/images/katana-logo.jpg"
               alt="Katana Sushi logo"
-              className="h-10 w-10 rounded-xl object-cover ring-1 ring-katana-red/40 transition group-hover:ring-katana-red"
+              className="h-10 w-10 rounded-[12px] bg-white object-contain p-1"
             />
-            <span className="hidden font-display text-lg font-bold tracking-[0.18em] text-[var(--customer-text)] sm:inline">KATANA</span>
+            <span className="customer-brand hidden font-display text-lg font-bold tracking-[0.18em] text-white sm:inline">KATANA</span>
           </NavLink>
           <CustomerMenuSearch variant="mobile" />
-          <div className="flex items-center justify-end">
+          <div className="flex items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setTheme((current) => (current === "dark" ? "light" : "dark"))}
+              aria-label="Toggle dark mode"
+              aria-pressed={theme === "dark"}
+              title="Toggle dark mode"
+              className="customer-theme-button"
+            >
+              {theme === "dark" ? <SunMedium className="h-5 w-5" /> : <MoonStar className="h-5 w-5" />}
+            </button>
             <button
               ref={menuButtonRef}
               type="button"
@@ -138,7 +157,8 @@ export default function CustomerNav({ visible = true }: { visible?: boolean }) {
               type="button"
               onClick={() => setTheme((current) => (current === "dark" ? "light" : "dark"))}
               className="flex min-h-11 w-full items-center gap-3 rounded-2xl px-4 py-3 text-sm font-bold text-[var(--customer-text)] transition hover:bg-[var(--customer-surface-2)]"
-              aria-label="Toggle color theme"
+              aria-label="Toggle dark mode"
+              aria-pressed={theme === "dark"}
             >
               {theme === "dark" ? <SunMedium className="h-5 w-5" /> : <MoonStar className="h-5 w-5" />}
               <span>{theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}</span>

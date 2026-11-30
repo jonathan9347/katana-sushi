@@ -1,4 +1,4 @@
-import { Link, Navigate, Route, Routes } from "react-router-dom";
+import { Link, Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { useEffect, useState } from "react";
 import { ProtectedRoute } from "./components/layout/ProtectedRoute";
 import { useSessionTimeout } from "./hooks/useSessionTimeout";
@@ -86,8 +86,13 @@ function StaffPage({ roles, children }: { roles: string[]; children: JSX.Element
 }
 
 function HomeCustomerLayout({ children }: { children: JSX.Element }) {
+  const location = useLocation();
+  const transitionedFromMenu = Boolean(
+    (location.state as { menuPageTransition?: boolean } | null)?.menuPageTransition
+  );
+
   return (
-    <div className="customer-app pb-8 md:pb-0">
+    <div className={`customer-app pb-8 md:pb-0${transitionedFromMenu ? " customer-home-fade-in" : ""}`}>
       <CustomerNav />
       {children}
     </div>
