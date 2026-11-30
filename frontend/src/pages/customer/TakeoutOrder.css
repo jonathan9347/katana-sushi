@@ -1062,13 +1062,13 @@
 }
 
 .pickup-location {
-  --customer-text: #1c2030;
-  --customer-muted: #5b6275;
-  --customer-surface: #fff;
-  --customer-surface-2: #f7eeee;
-  --customer-border: #e7dcdd;
-  --customer-primary: #b3202a;
-  --customer-blush: #fbeaea;
+  --customer-text: #fff;
+  --customer-muted: rgba(255, 255, 255, .76);
+  --customer-surface: rgba(255, 255, 255, .1);
+  --customer-surface-2: rgba(255, 255, 255, .14);
+  --customer-border: rgba(255, 255, 255, .24);
+  --customer-primary: #fff;
+  --customer-blush: rgba(255, 255, 255, .14);
   --customer-green: #2e8b57;
   --customer-green-tint: #e1f4ea;
   --customer-amber: #d98b0f;
@@ -1077,27 +1077,25 @@
   padding: 12px;
   border: 1px solid var(--customer-border);
   border-radius: 13px;
-  background: var(--customer-surface);
+  background: linear-gradient(145deg, #b5232e, #8e111c);
   color: var(--customer-text);
 }
 
 [data-theme="dark"] .pickup-order-panel .pickup-location,
 [data-theme="dark"] .pickup-order-panel .pickup-time-card {
   --customer-text: #f2eaea;
-  --customer-muted: #c4b8ba;
-  --customer-surface: #211618;
-  --customer-surface-2: #2a1c1e;
-  --customer-border: #5a2a2e;
-  --customer-primary: #ff6b6f;
-  --customer-primary-start: #ff7a7e;
-  --customer-primary-end: #e0575c;
-  --customer-blush: #3a1a1d;
+  --customer-muted: rgba(255, 255, 255, .76);
+  --customer-surface: rgba(255, 255, 255, .1);
+  --customer-surface-2: rgba(255, 255, 255, .14);
+  --customer-border: rgba(255, 255, 255, .16);
+  --customer-primary: #fff;
+  --customer-blush: rgba(255, 255, 255, .14);
   --customer-green: #4cc38a;
   --customer-green-tint: #14301f;
   --customer-amber: #f0b04a;
   --customer-amber-tint: #3a2a12;
-  border-color: #5a2a2e;
-  background: #150d0e;
+  border-color: rgba(255, 255, 255, .15);
+  background: linear-gradient(145deg, #b5232e, #8e111c);
   color: #f2eaea;
 }
 
@@ -1172,13 +1170,13 @@
 }
 
 .pickup-time-card {
-  --customer-text: #1c2030;
-  --customer-muted: #5b6275;
-  --customer-surface: #fff;
-  --customer-surface-2: #f7eeee;
-  --customer-border: #e7dcdd;
-  --customer-primary: #b3202a;
-  --customer-blush: #fbeaea;
+  --customer-text: #fff;
+  --customer-muted: rgba(255, 255, 255, .76);
+  --customer-surface: rgba(255, 255, 255, .1);
+  --customer-surface-2: rgba(255, 255, 255, .14);
+  --customer-border: rgba(255, 255, 255, .24);
+  --customer-primary: #fff;
+  --customer-blush: rgba(255, 255, 255, .14);
   --customer-green: #2e8b57;
   --customer-green-tint: #e1f4ea;
   --customer-amber: #d98b0f;
@@ -1186,7 +1184,7 @@
   padding: 12px;
   border: 1px solid var(--customer-border);
   border-radius: 13px;
-  background: var(--customer-surface);
+  background: linear-gradient(145deg, #b5232e, #8e111c);
   color: var(--customer-text);
 }
 
@@ -1222,65 +1220,166 @@
   font-size: 10px;
 }
 
-.pickup-time-grid {
+.pickup-time-trigger {
+  display: flex;
+  width: 100%;
+  min-height: 42px;
+  align-items: center;
+  gap: 9px;
+  padding: 0 11px;
+  border: 1px solid var(--customer-border);
+  border-radius: 9px;
+  background: rgba(80, 5, 14, .22);
+  color: var(--customer-text);
+  font: inherit;
+  font-size: 10px;
+  font-weight: 800;
+  text-align: left;
+  cursor: pointer;
+  transition: background 140ms ease, border-color 140ms ease;
+}
+
+.pickup-time-trigger:hover {
+  border-color: rgba(255, 255, 255, .62);
+  background: rgba(80, 5, 14, .34);
+}
+
+.pickup-time-trigger > svg:first-child {
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+
+.pickup-time-trigger > span {
+  min-width: 0;
+  flex: 1;
+}
+
+.pickup-time-trigger > svg:last-child {
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+
+[data-theme="dark"] .pickup-time-trigger {
+  background: #1e1e1e;
+}
+
+[data-theme="dark"] .pickup-time-trigger:hover {
+  background: #292929;
+}
+
+.pickup-time-popup-backdrop {
+  position: fixed;
+  z-index: 110;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: rgba(16, 8, 9, .64);
+  backdrop-filter: blur(4px);
+}
+
+.pickup-time-popup {
+  --customer-text: #fff;
+  --customer-muted: rgba(255, 255, 255, .76);
+  --customer-border: rgba(255, 255, 255, .24);
+  display: grid;
+  width: min(100%, 430px);
+  max-height: min(80vh, 620px);
+  gap: 16px;
+  overflow: auto;
+  padding: 20px;
+  border: 1px solid rgba(255, 255, 255, .24);
+  border-radius: 18px;
+  background: linear-gradient(145deg, #b5232e, #8e111c);
+  color: var(--customer-text);
+  box-shadow: 0 24px 80px rgba(0, 0, 0, .35);
+}
+
+.pickup-time-popup > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.pickup-time-popup h3 {
+  margin: 4px 0 0;
+  font-family: Syne, sans-serif;
+  font-size: 20px;
+  font-weight: 800;
+}
+
+.pickup-time-popup-close {
+  display: grid;
+  width: 34px;
+  height: 34px;
+  flex: none;
+  place-items: center;
+  border: 1px solid var(--customer-border);
+  border-radius: 9px;
+  background: rgba(80, 5, 14, .22);
+  color: var(--customer-text);
+  cursor: pointer;
+}
+
+.pickup-time-popup-close svg {
+  width: 17px;
+  height: 17px;
+}
+
+.pickup-time-popup-slots {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 6px;
+  gap: 7px;
+  overflow: auto;
+  padding: 2px;
 }
 
-.pickup-time-option {
-  position: relative;
-  display: flex;
-  min-height: 31px;
-  align-items: center;
-  justify-content: center;
-  padding: 4px;
+.pickup-time-slot {
+  min-height: 40px;
+  padding: 6px;
   border: 1px solid var(--customer-border);
-  border-radius: 8px;
-  background: var(--customer-surface);
+  border-radius: 9px;
+  background: rgba(80, 5, 14, .25);
   color: var(--customer-text);
-  font-size: 9px;
+  font: inherit;
+  font-size: 11px;
   font-weight: 700;
   cursor: pointer;
-  transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
+  transition: background 140ms ease, border-color 140ms ease;
 }
 
-.pickup-time-option:hover {
-  border-color: var(--customer-primary);
+.pickup-time-slot:hover,
+.pickup-time-slot.is-selected {
+  border-color: #fff;
+  background: rgba(255, 255, 255, .2);
 }
 
-.pickup-time-option.is-selected {
-  border-color: var(--customer-primary);
-  background: var(--customer-blush);
-  color: var(--customer-primary);
-  box-shadow: inset 0 0 0 1px var(--customer-primary);
-}
-
-.pickup-time-option input {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip: rect(0, 0, 0, 0);
-  white-space: nowrap;
-  clip-path: inset(50%);
-}
-
-.pickup-time-option:focus-within {
-  outline: 2px solid var(--customer-primary);
+.pickup-time-slot:focus-visible,
+.pickup-time-popup-close:focus-visible {
+  outline: 2px solid #fff;
   outline-offset: 2px;
 }
 
-.pickup-time-option small {
-  position: absolute;
-  top: -6px;
-  right: -3px;
-  padding: 2px 4px;
-  border-radius: 4px;
-  background: var(--customer-green);
-  color: #fff;
-  font-size: 7px;
-  font-weight: 900;
+[data-theme="dark"] .pickup-time-popup {
+  --customer-text: #f2eaea;
+  --customer-muted: rgba(255, 255, 255, .76);
+  --customer-border: rgba(255, 255, 255, .16);
+  border-color: rgba(255, 255, 255, .14);
+  background: linear-gradient(145deg, #b5232e, #8e111c);
+}
+
+[data-theme="dark"] .pickup-time-popup-close,
+[data-theme="dark"] .pickup-time-slot {
+  background: rgba(80, 5, 14, .3);
+}
+
+[data-theme="dark"] .pickup-time-slot:hover,
+[data-theme="dark"] .pickup-time-slot.is-selected {
+  border-color: #fff;
+  background: rgba(255, 255, 255, .2);
 }
 
 .pickup-custom-time {
@@ -1289,7 +1388,7 @@
   justify-content: space-between;
   gap: 8px;
   margin-top: 10px;
-  color: var(--customer-muted);
+  color: var(--customer-text);
   font-size: 9px;
   font-weight: 700;
 }
@@ -1300,7 +1399,7 @@
   padding: 4px 7px;
   border: 1px solid var(--customer-border);
   border-radius: 7px;
-  background: var(--customer-surface);
+  background: rgba(80, 5, 14, .25);
   color: var(--customer-text);
   font: inherit;
 }
@@ -2306,15 +2405,6 @@
 
   .pickup-time-card {
     padding: 9px;
-  }
-
-  .pickup-time-grid {
-    gap: 4px;
-  }
-
-  .pickup-time-option {
-    min-height: 27px;
-    font-size: 8px;
   }
 
   .pickup-order-footer {

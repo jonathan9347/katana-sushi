@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   ArrowRight,
   Check,
+  ChevronDown,
   Clock3,
   Copy,
   MapPin,
@@ -132,6 +133,7 @@ export default function TakeoutOrder() {
   const [pickupScrollActive, setPickupScrollActive] = useState(false);
   const [pickupTime, setPickupTime] = useState("");
   const [pickupTimeError, setPickupTimeError] = useState("");
+  const [pickupTimePickerOpen, setPickupTimePickerOpen] = useState(false);
   const [successOrder, setSuccessOrder] = useState<{ order: TakeoutOrderSummary; phone: string } | null>(null);
   const [referenceCopied, setReferenceCopied] = useState(false);
   const [mobileOrderOpen, setMobileOrderOpen] = useState(false);
@@ -529,7 +531,13 @@ export default function TakeoutOrder() {
           <div><ShoppingBag aria-hidden="true" /><span><small>Payment</small><strong>Pay at counter</strong></span></div>
         </div>
         <PickupLocation openingHours={openingHours} hoursError={reservationHoursError} />
-        <PickupTimeCard value={pickupTime} error={pickupTimeError} onChange={selectPickupTime} />
+        <PickupTimeCard
+          value={pickupTime}
+          error={pickupTimeError}
+          isOpen={pickupTimePickerOpen}
+          onOpenChange={setPickupTimePickerOpen}
+          onChange={selectPickupTime}
+        />
         {cart.length > 0 && (
           <p className="pickup-order-note">
             No payment is needed now. Please wait for staff approval before preparation begins.
@@ -915,29 +923,140 @@ function PickupLocation({ openingHours, hoursError }: { openingHours: string | n
   );
 }
 
-function PickupTimeCard({ value, error, onChange }: { value: string; error: string; onChange: (value: string) => void }) {
+function PickupTimeCard({
+  value,
+  error,
+  isOpen,
+  onOpenChange,
+  onChange
+}: {
+  value: string;
+  error: string;
+  isOpen: boolean;
+  onOpenChange: (open: boolean) => void;
+  onChange: (value: string) => void;
+}) {
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const dialogRef = useRef<HTMLElement | null>(null);
   const slots = Array.from({ length: 17 }, (_, index) => {
     const minutes = 13 * 60 + index * 30;
     return `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`;
   });
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const dialog = dialogRef.current;
+    const focusable = () => dialog?.querySelectorAll<HTMLElement>("button:not(:disabled), input:not(:disabled)");
+    focusable()?.[0]?.focus();
+
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        onOpenChange(false);
+        triggerRef.current?.focus();
+        return;
+      }
+      if (event.key !== "Tab") return;
+      const elements = focusable();
+      if (!elements?.length) return;
+      const first = elements[0];
+      const last = elements[elements.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    }
+
+    document.addEventListener("keydown", handleKeyDown);
+    return () => document.removeEventListener("keydown", handleKeyDown);
+  }, [isOpen, onOpenChange]);
+
+  function closePicker() {
+    onOpenChange(false);
+    triggerRef.current?.focus();
+  }
+
   return (
     <section className="pickup-time-card" aria-label="Pickup time">
       <div className="pickup-time-heading">
         <div><p className="pickup-card-eyebrow">PICKUP TIME</p><span>Choose when to collect your order</span></div>
         <strong>{value ? formatTime12(value) : "Required"}</strong>
       </div>
-      <div className="pickup-time-grid" role="radiogroup" aria-label="Choose a pickup time">
-        {slots.map((slot, index) => (
-          <label key={slot} className={`pickup-time-option${value === slot ? " is-selected" : ""}`}>
-            <input type="radio" name="pickup-time" value={slot} checked={value === slot} onChange={() => onChange(slot)} />
-            <span>{formatTime12(slot)}</span>
-            {index === 0 && <small>Earliest</small>}
-          </label>
-        ))}
-      </div>
-      <label className="pickup-custom-time"><span>Or choose another time</span><input type="time" min="13:00" max="21:00" step={900} value={value} onChange={(event) => onChange(event.target.value)} /></label>
+      <button
+        ref={triggerRef}
+        type="button"
+        className="pickup-time-trigger"
+        aria-haspopup="dialog"
+        aria-expanded={isOpen}
+        aria-label={value ? `Pickup time: ${formatTime12(value)}. Change pickup time` : "Choose pickup time"}
+        onClick={() => onOpenChange(true)}
+      >
+        <Clock3 aria-hidden="true" />
+        <span>{value ? formatTime12(value) : "Choose a pickup time"}</span>
+        <ChevronDown aria-hidden="true" />
+      </button>
       <small className="pickup-time-help">Pickup is available from 1:00 PM until 9:00 PM.</small>
       {error && <small className="pickup-time-error" role="alert">{error}</small>}
+      {isOpen && createPortal(
+        <div
+          className="pickup-time-popup-backdrop"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) closePicker();
+          }}
+        >
+          <section
+            ref={dialogRef}
+            className="pickup-time-popup"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="pickup-time-popup-title"
+          >
+            <header>
+              <div>
+                <p className="pickup-card-eyebrow">PICKUP TIME</p>
+                <h3 id="pickup-time-popup-title">Choose a time</h3>
+              </div>
+              <button type="button" className="pickup-time-popup-close" aria-label="Close pickup time choices" onClick={closePicker}>
+                <X aria-hidden="true" />
+              </button>
+            </header>
+            <div className="pickup-time-popup-slots">
+              {slots.map((slot) => (
+                <button
+                  key={slot}
+                  type="button"
+                  className={`pickup-time-slot${value === slot ? " is-selected" : ""}`}
+                  aria-pressed={value === slot}
+                  onClick={() => {
+                    onChange(slot);
+                    closePicker();
+                  }}
+                >
+                  {formatTime12(slot)}
+                </button>
+              ))}
+            </div>
+            <label className="pickup-custom-time">
+              <span>Or choose another time</span>
+              <input
+                type="time"
+                min="13:00"
+                max="21:00"
+                step={900}
+                value={value}
+                onChange={(event) => {
+                  onChange(event.target.value);
+                  if (isValidPickupTime(event.target.value)) closePicker();
+                }}
+              />
+            </label>
+          </section>
+        </div>,
+        document.body
+      )}
     </section>
   );
 }
