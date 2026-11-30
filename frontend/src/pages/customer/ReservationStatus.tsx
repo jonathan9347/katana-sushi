@@ -1,7 +1,6 @@
-import { CSSProperties, FormEvent, useEffect, useState } from "react";
+import { CSSProperties, FormEvent, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
-import { ArrowRight, CalendarPlus, Check, CheckCircle2, Clock3, CreditCard, LoaderCircle, Search, XCircle, ReceiptText, ShoppingBag, Star } from "lucide-react";
-import BackToHome from "../../components/layout/BackToHome";
+import { ArrowLeft, ArrowRight, CalendarPlus, Check, CheckCircle2, Clock3, CreditCard, LoaderCircle, Search, XCircle, ReceiptText, ShoppingBag, Star } from "lucide-react";
 import { api } from "../../lib/api";
 import { formatManilaDate, formatManilaDateTime, formatTime12, manilaDateKey, todayManilaDateKey } from "../../lib/dateTime";
 import { formatCateringEventType } from "../../lib/reservationDetails";
@@ -56,11 +55,37 @@ export default function ReservationStatus() {
   const [message, setMessage] = useState("");
   const [isLoading, setIsLoading] = useState(false);
   const [loadingLine, setLoadingLine] = useState(0);
+  const [leaving, setLeaving] = useState(false);
+  const [homeRipple, setHomeRipple] = useState<{ left: number; top: number; id: number } | null>(null);
+  const [homeWipe, setHomeWipe] = useState<{ left: number; top: number } | null>(null);
+  const homeButtonRef = useRef<HTMLButtonElement>(null);
+  const homeTimersRef = useRef<number[]>([]);
   const navigate = useNavigate();
   const paymentConfigQuery = usePaymentConfig();
   const hostedCheckout = paymentConfigQuery.data?.hostedCheckout === true;
   const paymentMethod = hostedCheckout ? "paymongo" as const : "cash" as const;
   const [isPaying, setIsPaying] = useState(false);
+
+  useEffect(() => () => homeTimersRef.current.forEach(window.clearTimeout), []);
+
+  function goHome(event: React.MouseEvent<HTMLButtonElement>) {
+    if (leaving) return;
+    const button = homeButtonRef.current;
+    if (!button) return;
+    const rect = button.getBoundingClientRect();
+    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (reducedMotion) {
+      navigate("/");
+      return;
+    }
+    const clickX = event.clientX || rect.left + rect.width / 2;
+    const clickY = event.clientY || rect.top + rect.height / 2;
+    setHomeRipple({ left: clickX - rect.left, top: clickY - rect.top, id: Date.now() });
+    setHomeWipe({ left: rect.left + rect.width / 2, top: rect.top + rect.height / 2 });
+    setLeaving(true);
+    homeTimersRef.current.push(window.setTimeout(() => setHomeRipple(null), 700));
+    homeTimersRef.current.push(window.setTimeout(() => navigate("/"), 700));
+  }
 
   const statusIcon =
     result?.status === "completed" || (result?.is_takeout && result.status === "released") ? (
@@ -405,7 +430,10 @@ export default function ReservationStatus() {
   return (
     <main className="booking-status-page">
       <aside className="booking-status-sidebar">
-        <BackToHome className="booking-home-link" />
+        <button ref={homeButtonRef} type="button" aria-label="Back to Home" className={`booking-home-link${leaving ? " leave" : ""}`} onClick={goHome} disabled={leaving}>
+          <ArrowLeft aria-hidden="true" stroke="currentColor" /><span>Home</span>
+          {homeRipple && <i key={homeRipple.id} className="booking-home-ripple" style={{ left: homeRipple.left, top: homeRipple.top }} />}
+        </button>
         <p className="booking-eyebrow">Check booking status</p>
         <form onSubmit={checkStatus} className="booking-search-form">
           <label htmlFor="booking-id" className="booking-field-label">Booking ID</label>
@@ -417,22 +445,21 @@ export default function ReservationStatus() {
           {message && <p className="booking-inline-error" role="alert">{message}</p>}
         </form>
         <div className="booking-mobile-tips" aria-label="How it works">
-          <div><b>1. Enter your ID</b><span>KTN is for table bookings. KTO is for pickup orders.</span></div>
-          <div><b>2. Watch it move</b><span>See each update as staff work on your order.</span></div>
-          <div><b>3. Pick it up</b><span>Pay at the counter when you arrive.</span></div>
+          <div><b>1. Enter your booking ID.</b><span>KTN for tables, KTO for pickup.</span></div>
+          <div><b>2. Watch it move.</b><span>Updates as staff act.</span></div>
+          <div><b>3. Pick it up.</b><span>Pay at the counter.</span></div>
         </div>
         <div className="booking-sidebar-divider" />
         <section className="booking-how-it-works">
           <h1>Where’s your order?</h1>
-          <p className="booking-sidebar-description">Follow your booking from the kitchen to the counter.</p>
           <p className="booking-how-label">How it works</p>
           <ol>
-            <li><span>1</span><p><b>Enter your booking ID</b><small>KTN is for table bookings, KTO is for pickup orders.</small></p></li>
-            <li><span>2</span><p><b>Watch it move</b><small>Received, Approved, Ready, Picked up. It updates as staff act.</small></p></li>
-            <li><span>3</span><p><b>Pick it up</b><small>Pay at the counter when you arrive.</small></p></li>
+            <li><span>1</span><p><b>Enter your booking ID.</b><small>KTN for tables, KTO for pickup.</small></p></li>
+            <li><span>2</span><p><b>Watch it move.</b><small>Updates as staff act.</small></p></li>
+            <li><span>3</span><p><b>Pick it up.</b><small>Pay at the counter.</small></p></li>
           </ol>
         </section>
-        <div className="booking-ready-note"><b>Ready alerts live here</b><span>We show “Ready for pickup” on this page the moment staff mark your order ready.</span></div>
+        <div className="booking-ready-note">We show “Ready for pickup” here the moment staff mark it ready.</div>
       </aside>
 
       <section className="booking-status-content" aria-live="polite">
@@ -477,6 +504,7 @@ export default function ReservationStatus() {
         )}
 
       </section>
+      {homeWipe && <div className="booking-home-wipe" style={{ left: homeWipe.left, top: homeWipe.top }} aria-hidden="true" />}
     </main>
   );
 }
