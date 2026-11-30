@@ -20,6 +20,7 @@
 
 /* Status page theme and compact side panel refinements. */
 .booking-status-page{height:100dvh;min-height:0;--status-sheet:#f6efe4;--status-ink:#1a0e10;--status-body:#4a3436;--status-muted:#6b5558;background:var(--status-sheet);color:var(--status-ink)}
+.booking-status-sidebar{background:#b3202e!important;background-image:none!important}
 .booking-status-sidebar{height:100dvh;min-height:0;overflow:hidden;gap:clamp(10px,2vh,18px);padding:clamp(16px,3vh,32px) 40px;color:#fff;background-color:#b3202e}
 .booking-eyebrow{font-size:11px;letter-spacing:.28em;color:#ffd9d4}
 .booking-sidebar-divider,.booking-how-label{display:none}
@@ -81,7 +82,7 @@
 [data-theme="dark"] .booking-info-tile b,[data-theme="dark"] .booking-receipt-card b,[data-theme="dark"] .booking-more-details b{color:#fbeeee}
 /* Match the clean, narrow navigation rail used by the menu page. */
 @media(min-width:900px){
- .booking-status-sidebar{flex:0 0 350px;width:350px;max-width:350px;border-radius:0 34px 34px 0;background-color:#a71925;background-image:linear-gradient(165deg,#b8202c 0%,#991722 58%,#75101a 100%);box-shadow:10px 0 28px #57131d20;padding-right:24px;padding-left:24px}
+ .booking-status-sidebar{flex:0 0 350px;width:350px;max-width:350px;border-radius:0 34px 34px 0;box-shadow:10px 0 28px #57131d20;padding-right:24px;padding-left:24px}
  .booking-how-it-works li p{display:grid;gap:2px;white-space:normal}
  .booking-how-it-works li small{white-space:nowrap;font-size:12px}
  .booking-ready-note{white-space:normal;font-size:11px}
