@@ -1,6 +1,6 @@
-import { FormEvent, useEffect, useState } from "react";
-import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
-import { CalendarPlus, Check, CheckCircle2, Clock3, CreditCard, LoaderCircle, Search, XCircle } from "lucide-react";
+import { CSSProperties, FormEvent, useEffect, useState } from "react";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { ArrowRight, CalendarPlus, Check, CheckCircle2, Clock3, CreditCard, LoaderCircle, Search, XCircle, ReceiptText, ShoppingBag, Star } from "lucide-react";
 import BackToHome from "../../components/layout/BackToHome";
 import { api } from "../../lib/api";
 import { formatManilaDate, formatManilaDateTime, formatTime12, manilaDateKey, todayManilaDateKey } from "../../lib/dateTime";
@@ -15,6 +15,7 @@ import {
   usePaymentConfig,
   verifyPayment
 } from "../../lib/payment";
+import "./ReservationStatus.css";
 
 type StatusResult = {
   status: string;
@@ -49,20 +50,12 @@ type StatusResult = {
 };
 
 export default function ReservationStatus() {
-  const location = useLocation();
   const [searchParams] = useSearchParams();
   const [bookingId, setBookingId] = useState(searchParams.get("bookingId") ?? "");
-  const [phone, setPhone] = useState(() => {
-    const state: unknown = location.state;
-    return typeof state === "object"
-      && state !== null
-      && "pickupPhone" in state
-      && typeof state.pickupPhone === "string"
-      ? state.pickupPhone
-      : "";
-  });
   const [result, setResult] = useState<StatusResult | null>(null);
   const [message, setMessage] = useState("");
+  const [isLoading, setIsLoading] = useState(false);
+  const [loadingLine, setLoadingLine] = useState(0);
   const navigate = useNavigate();
   const paymentConfigQuery = usePaymentConfig();
   const hostedCheckout = paymentConfigQuery.data?.hostedCheckout === true;
@@ -84,19 +77,20 @@ export default function ReservationStatus() {
     event?.preventDefault();
     setMessage("");
     setResult(null);
+    const normalizedId = bookingId.trim().toUpperCase();
 
-    if (!bookingId.trim()) {
-      setMessage("Enter a booking ID.");
+    if (!/^KT[NO]-\d{8}-\d{4}$/.test(normalizedId) && !/^CAT-[A-Z0-9-]+$/.test(normalizedId)) {
+      setMessage("Enter a valid booking ID, like KTO-20260604-0001.");
       return;
     }
 
+    setBookingId(normalizedId);
+    setIsLoading(true);
+    const startedAt = Date.now();
+    const minimumLoad = new Promise<void>((resolve) => window.setTimeout(resolve, 2000));
     try {
-      const bookingKey = bookingId.trim();
+      const bookingKey = normalizedId;
       if (bookingKey.toUpperCase().startsWith("KTO-")) {
-        if (!phone) {
-          setMessage("Enter the phone number used for this pickup order.");
-          return;
-        }
         const response = await api.get<{
           order: {
             status: string;
@@ -107,7 +101,8 @@ export default function ReservationStatus() {
             total: number;
             items: NonNullable<StatusResult["order_items"]>;
           };
-        }>(`/api/takeout/orders/${encodeURIComponent(bookingKey)}`, { params: { phone } });
+        }>(`/api/takeout/orders/${encodeURIComponent(bookingKey)}`);
+        await minimumLoad;
         setResult({
           status: response.data.order.status,
           payment_plan: response.data.order.payment_plan,
@@ -125,9 +120,13 @@ export default function ReservationStatus() {
         ? `/api/catering/reservations/status/${bookingKey}`
         : `/api/reservations/status/${bookingKey}`;
       const response = await api.get<StatusResult>(endpoint);
+      await minimumLoad;
       setResult(isCatering ? { ...response.data, is_catering: true } : response.data);
     } catch {
+      await minimumLoad;
       setMessage("Booking not found.");
+    } finally {
+      setIsLoading(false);
     }
   }
 
@@ -224,8 +223,16 @@ export default function ReservationStatus() {
     }
   }, []);
 
+  useEffect(() => {
+    if (!isLoading) return;
+    const timer = window.setInterval(() => setLoadingLine((line) => (line + 1) % 3), 650);
+    return () => window.clearInterval(timer);
+  }, [isLoading]);
+
   const statusTone = result
-    ? result.is_takeout
+    ? ["rejected", "declined", "cancelled", "canceled", "expired", "no_show", "no-show"].includes(result.status)
+      ? "red"
+      : result.is_takeout
       ? result.status === "released" || result.status === "completed" || result.status === "ready"
         ? "green"
         : result.status === "pending_approval"
@@ -384,165 +391,91 @@ export default function ReservationStatus() {
       ].filter(Boolean) as Array<[string, string]>
     : [];
 
+  const isPaid = result?.payment_status?.toLowerCase() === "paid";
+  const pickupStages = [
+    { label: "Received", icon: <ReceiptText aria-hidden="true" /> },
+    { label: "Approved", icon: <Check aria-hidden="true" /> },
+    { label: "Ready", icon: <ShoppingBag aria-hidden="true" /> },
+    { label: "Picked up", icon: <Star aria-hidden="true" /> }
+  ];
+  const stageIndex = result?.status === "approved" ? 1 : result?.status === "ready" ? 2 : ["released", "completed"].includes(result?.status ?? "") ? 3 : 0;
+  const terminalStatus = ["rejected", "declined", "cancelled", "canceled", "expired", "no_show", "no-show"].includes(result?.status ?? "");
+  const loadingMessages = ["Finding your order…", "Checking with the kitchen…", "Rolling up your status…"];
+
   return (
-    <main className="min-h-screen bg-[#f5f2f1] px-3 py-6 text-[#241a1c] md:px-4">
-      <div className="customer-shell mb-4">
-        <BackToHome />
-      </div>
-      <section className="customer-shell mx-auto max-w-[1180px]">
-        <div className="mx-auto grid max-w-[1200px] gap-6 lg:grid-cols-3">
-          <article className="mx-auto w-full max-w-[400px] overflow-hidden rounded-[22px] border border-[#ead9da] bg-white shadow-[0_18px_40px_rgba(36,26,28,0.08)]">
-            <div className="border-b border-[#f0e3e4] px-5 py-5">
-              <p className="text-[10px] font-extrabold uppercase tracking-[0.28em] text-[#b3262f]">Reservation</p>
-              <h1 className="mt-2 text-[22px] font-extrabold tracking-[-0.04em] text-[#241a1c]">Check Booking Status</h1>
-            </div>
-            <form onSubmit={checkStatus} className="space-y-4 p-5">
-              <label className="block">
-                <span className="mb-2 block text-[11.5px] font-bold text-[#241a1c]">Booking ID</span>
-                <input className="h-10 w-full rounded-[12px] border border-[#ead9da] bg-[#fdf5f5] px-3 text-[13px] text-[#241a1c] outline-none transition focus:border-[#b3262f] focus:ring-2 focus:ring-[#b3262f]/10 uppercase" value={bookingId} onChange={(event) => setBookingId(event.target.value)} placeholder="KTN-20260604-0001 or KTO-..." />
-              </label>
-              {bookingId.trim().toUpperCase().startsWith("KTO-") && (
-                <label className="block">
-                  <span className="mb-2 block text-[11.5px] font-bold text-[#241a1c]">Phone number used for pickup</span>
-                  <input className="h-10 w-full rounded-[12px] border border-[#ead9da] bg-[#fdf5f5] px-3 text-[13px] text-[#241a1c] outline-none transition focus:border-[#b3262f] focus:ring-2 focus:ring-[#b3262f]/10" inputMode="numeric" maxLength={11} value={phone} onChange={(event) => setPhone(event.target.value.replace(/\D/g, "").slice(0, 11))} />
-                </label>
-              )}
-              <button className="flex w-full items-center justify-center gap-2 rounded-[12px] bg-[#b3262f] px-4 py-3 text-[11px] font-extrabold uppercase tracking-[0.18em] text-white shadow-[0_10px_18px_rgba(179,38,47,0.18)] transition hover:bg-[#9f2029]" type="submit">
-                <Search className="h-4 w-4" />
-                Check status
-              </button>
-              {message && <p className="rounded-xl border border-[#f0c7c9] bg-[#fff5f5] px-3 py-2 text-sm font-medium text-[#b3262f]">{message}</p>}
-            </form>
-
-            {result && (
-              <div className="border-t border-[#f0e3e4] p-5">
-                <div aria-live="polite" className="flex items-center gap-3">
-                  <div className={`flex h-9 w-9 items-center justify-center rounded-full ${statusTone === "amber" ? "bg-[#fff6e0] text-[#9a6200]" : "bg-[#e8f6ee] text-[#1f7a4d]"}`}>
-                    {statusIcon}
-                  </div>
-                  <div className="min-w-0">
-                    <p className="text-[10px] font-extrabold uppercase tracking-[0.22em] text-[#8d7a7d]">Status</p>
-                    <p className="mt-1 text-lg font-extrabold text-[#241a1c]">{statusTitle}</p>
-                  </div>
-                </div>
-
-                <p className={`mt-4 rounded-xl border px-3 py-2 text-sm ${statusTone === "amber" ? "border-[#f0d9a5] bg-[#fffaf0] text-[#7e5410]" : "border-[#bfe5cc] bg-[#f2faf5] text-[#1c6840]"}`} role="status">
-                  {statusMessage}
-                </p>
-
-                {progressSteps.length > 0 && (
-                  <div className="mt-5">
-                    <div className="flex items-center gap-2">
-                      {progressSteps.map((step, index) => {
-                        const isComplete = index < currentStepIndex;
-                        const isCurrent = index === currentStepIndex;
-                        const isUpcoming = index > currentStepIndex;
-
-                        return (
-                          <div key={step} className="flex min-w-0 flex-1 items-center gap-2">
-                            <div className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full border text-[8px] font-bold ${
-                              isComplete
-                                ? "border-[#b3262f] bg-[#b3262f] text-white"
-                                : isCurrent
-                                  ? "border-[#b3262f] bg-white text-[#b3262f]"
-                                  : "border-[#e2d7d8] bg-[#f5f1f1] text-[#bdb0b1]"
-                            }`}>
-                              {isComplete ? <Check className="h-3 w-3" strokeWidth={3} /> : index + 1}
-                            </div>
-                            {index < progressSteps.length - 1 && (
-                              <div className={`h-px flex-1 ${isComplete ? "bg-[#b3262f]" : isCurrent ? "bg-[#ead9da]" : "bg-[#ead9da]"}`} />
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-                    <div className="mt-2 flex items-start justify-between gap-2 text-[10px] font-semibold uppercase tracking-[0.08em] text-[#8d7a7d]">
-                      {progressSteps.map((step, index) => (
-                        <span key={`${step}-${index}`} className={index === currentStepIndex ? "text-[#241a1c]" : ""}>{step}</span>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                <div className="mt-5 grid grid-cols-2 gap-3">
-                  {detailPairs.map((detail) => (
-                    <div
-                      key={detail.label}
-                      className={`rounded-xl border border-[#f0e3e4] bg-[#fdf5f5] px-3 py-2 ${detail.fullWidth ? "col-span-2" : ""}`}
-                    >
-                      <p className="text-[10px] font-bold uppercase tracking-[0.12em] text-[#8d7a7d]">{detail.label}</p>
-                      <div className="mt-1 flex items-center justify-between gap-2 text-[12px] font-bold text-[#241a1c]">
-                        <span className="min-w-0 break-words">{detail.value}</span>
-                        {detail.isTag && (
-                          <span className="shrink-0 rounded-full border border-[#cfead9] bg-[#f0faf5] px-2 py-0.5 text-[9px] font-extrabold uppercase tracking-[0.08em] text-[#1f7a4d]">
-                            {detail.value.includes("paid") || detail.value.toLowerCase().includes("paid") ? "Paid" : "Unpaid"}
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-
-                {paymentRows.length > 0 && (
-                  <div className="mt-5 overflow-hidden rounded-[14px] border border-[#f0e3e4] bg-[#fff8f8]">
-                    {paymentRows.map((row, index) => (
-                      <div
-                        key={row.label}
-                        className={`flex items-center justify-between gap-3 px-3 py-2.5 text-[12px] ${index !== paymentRows.length - 1 ? "border-b border-[#f0e3e4]" : ""}`}
-                      >
-                        <span className="text-[#8d7a7d]">{row.label}</span>
-                        <span className={`${row.strong ? "font-extrabold" : "font-semibold"} ${row.red ? "text-[#b3262f]" : "text-[#241a1c]"}`}>
-                          {row.value}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                {onlinePayment && (
-                  <div className="mt-4 rounded-[14px] border border-[#ead9da] bg-white p-3">
-                    <button
-                      type="button"
-                      className="flex w-full items-center justify-center gap-2 rounded-[12px] bg-[#b3262f] px-4 py-3 text-[11px] font-extrabold uppercase tracking-[0.14em] text-white shadow-[0_10px_18px_rgba(179,38,47,0.18)] transition hover:bg-[#9f2029] disabled:cursor-wait disabled:opacity-70"
-                      onClick={() => void payCateringBalance(onlinePayment.stage)}
-                      disabled={isPaying}
-                    >
-                      {isPaying ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <CreditCard className="h-4 w-4" />}
-                      {isPaying ? "Opening payment..." : `${onlinePayment.label} · ₱${onlinePayment.amount.toFixed(2)}`}
-                    </button>
-                    <p className="mt-2 text-center text-[11px] text-[#8d7a7d]">
-                      {formatPayMongoMethods(paymentConfigQuery.data?.methods ?? []) || "QR Ph, card, GCash, or Maya"} via PayMongo
-                      {paymentConfigQuery.data?.testMode ? " · test mode" : ""}
-                    </p>
-                  </div>
-                )}
-
-                {result.is_catering && venueDetails.length > 0 && (
-                  <details className="mt-4 rounded-xl border border-[#ead9da] bg-[#fdf5f5]">
-                    <summary className="cursor-pointer list-none px-3 py-2.5 text-[11px] font-extrabold uppercase tracking-[0.12em] text-[#241a1c]">
-                      Venue and more details
-                    </summary>
-                    <div className="border-t border-[#ead9da] px-3 py-3 text-[12px] text-[#241a1c]">
-                      <div className="space-y-2">
-                        {venueDetails.map(([label, value]) => (
-                          <div key={label} className="flex items-start justify-between gap-3">
-                            <span className="text-[#8d7a7d]">{label}</span>
-                            <span className="max-w-[58%] text-right font-semibold break-words">{value}</span>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  </details>
-                )}
-
-                <Link className="mt-6 inline-flex w-full items-center justify-center gap-2 rounded-full border border-[#b3262f] bg-transparent px-4 py-2.5 text-[11px] font-extrabold uppercase tracking-[0.14em] text-[#b3262f] transition hover:bg-[#fff5f5]" to="/reserve">
-                  <CalendarPlus className="h-4 w-4" />
-                  Make another reservation
-                </Link>
-              </div>
-            )}
-          </article>
+    <main className="booking-status-page">
+      <aside className="booking-status-sidebar">
+        <BackToHome className="booking-home-link" />
+        <p className="booking-eyebrow">Check booking status</p>
+        <form onSubmit={checkStatus} className="booking-search-form">
+          <label htmlFor="booking-id" className="booking-field-label">Booking ID</label>
+          <input id="booking-id" className="booking-id-input" value={bookingId} onChange={(event) => setBookingId(event.target.value)} placeholder="KTN-20260604-0001 or KTO-..." autoCapitalize="characters" />
+          <button className="booking-check-button" type="submit" disabled={isLoading}>
+            {isLoading ? <LoaderCircle className="animate-spin" aria-hidden="true" /> : <Search aria-hidden="true" />}
+            {isLoading ? "Checking status" : "Check status"}
+          </button>
+          {message && <p className="booking-inline-error" role="alert">{message}</p>}
+        </form>
+        <div className="booking-mobile-tips" aria-label="How it works">
+          <div><b>1. Enter your ID</b><span>KTN is for table bookings. KTO is for pickup orders.</span></div>
+          <div><b>2. Watch it move</b><span>See each update as staff work on your order.</span></div>
+          <div><b>3. Pick it up</b><span>Pay at the counter when you arrive.</span></div>
         </div>
+        <div className="booking-sidebar-divider" />
+        <section className="booking-how-it-works">
+          <h1>Where’s your order?</h1>
+          <p className="booking-sidebar-description">Follow your booking from the kitchen to the counter.</p>
+          <p className="booking-how-label">How it works</p>
+          <ol>
+            <li><span>1</span><p><b>Enter your booking ID</b><small>KTN is for table bookings, KTO is for pickup orders.</small></p></li>
+            <li><span>2</span><p><b>Watch it move</b><small>Received, Approved, Ready, Picked up. It updates as staff act.</small></p></li>
+            <li><span>3</span><p><b>Pick it up</b><small>Pay at the counter when you arrive.</small></p></li>
+          </ol>
+        </section>
+        <div className="booking-ready-note"><b>Ready alerts live here</b><span>We show “Ready for pickup” on this page the moment staff mark your order ready.</span></div>
+      </aside>
+
+      <section className="booking-status-content" aria-live="polite">
+        {isLoading ? (
+          <div className="booking-loading-view"><div className="booking-loading-dots"><i/><i/><i/></div><h2 key={loadingLine}>{loadingMessages[loadingLine]}</h2></div>
+        ) : result ? (
+          <article className="booking-result-view">
+            <header className="booking-result-order"><span>Order</span><b>{bookingId}</b><span className={`booking-live-pill booking-tone-${statusTone}`}><i/>Live</span></header>
+            <div className={`booking-status-heading booking-tone-${statusTone}`}>
+              <h2>{statusTitle === "Status" ? humanizeEnum(result.status) : statusTitle}</h2>
+              <p>{statusMessage}</p>
+            </div>
+            {terminalStatus ? <div className="booking-terminal-banner"><XCircle aria-hidden="true"/><span>{result.rejected_reason || statusMessage || "This booking is no longer active."}</span></div> : result.is_takeout ? (
+              <div className="booking-stepper booking-stepper-result" style={{"--booking-progress": `${(stageIndex / 3) * 100}%`} as CSSProperties}>
+                <div className="booking-step-rail"><span /></div>
+                {pickupStages.map((step, index) => <div key={step.label} className={`booking-step-node ${index < stageIndex ? "is-done" : index === stageIndex ? "is-current" : ""}`}><span className="booking-step-icon">{step.icon}</span><small>{step.label}</small></div>)}
+              </div>
+            ) : (
+              <div className="booking-simple-progress"><div className="booking-simple-progress-icon">{statusIcon}</div><div><b>{progressSteps[currentStepIndex] || statusTitle}</b><span>{result.is_catering ? "Your event booking is moving through its review." : "Your table booking status is up to date."}</span></div></div>
+            )}
+
+            {result.is_takeout ? <div className="booking-info-tiles">
+              <div className="booking-info-tile"><span>Ordered items</span><b>{result.order_items?.length ? `${result.order_items.length} item${result.order_items.length === 1 ? "" : "s"}` : "—"}</b></div>
+              <div className="booking-info-tile"><span>Total</span><b>{result.total_price != null ? `₱${result.total_price.toFixed(2)}` : "—"}</b></div>
+              <div className="booking-info-tile"><span>Payment</span><b>{isPaid ? "Paid" : "Unpaid"}</b><small>{isPaid ? "Settled at pickup" : "Pay at pickup"}</small></div>
+            </div> : <div className="booking-info-tiles booking-info-tiles-general">{detailPairs.map((detail) => <div key={detail.label} className={`booking-info-tile ${detail.fullWidth ? "booking-tile-wide" : ""}`}><span>{detail.label}</span><b>{detail.value}</b></div>)}</div>}
+            {paymentRows.length > 0 && <div className="booking-receipt-card">{paymentRows.map((row, index) => <div key={row.label} className={index === paymentRows.length - 1 ? "booking-receipt-total" : ""}><span>{row.label}</span><b>{row.value}</b></div>)}</div>}
+            {onlinePayment && <div className="booking-online-payment"><button type="button" onClick={() => void payCateringBalance(onlinePayment.stage)} disabled={isPaying}>{isPaying ? <LoaderCircle className="animate-spin"/> : <CreditCard/>}{isPaying ? "Opening payment..." : `${onlinePayment.label} · ₱${onlinePayment.amount.toFixed(2)}`}</button><p>{formatPayMongoMethods(paymentConfigQuery.data?.methods ?? []) || "QR Ph, card, GCash, or Maya"} via PayMongo{paymentConfigQuery.data?.testMode ? " · test mode" : ""}</p></div>}
+            {result.is_catering && venueDetails.length > 0 && <details className="booking-more-details"><summary>Venue and more details</summary><div>{venueDetails.map(([label, value]) => <p key={label}><span>{label}</span><b>{value}</b></p>)}</div></details>}
+            <Link className="booking-another-link" to="/reserve"><CalendarPlus aria-hidden="true"/>Make another reservation<ArrowRight aria-hidden="true"/></Link>
+          </article>
+        ) : (
+          <article className="booking-idle-view">
+            <p className="booking-idle-eyebrow">Your status</p>
+            <h2>Four steps from kitchen to counter.</h2>
+            <div className="booking-stepper booking-stepper-demo">
+              <div className="booking-step-rail"><span /></div>
+              {pickupStages.map((step, index) => <div key={step.label} className="booking-demo-node" style={{"--step-delay": `${index * 1.5}s`} as CSSProperties}><span className="booking-step-icon">{step.icon}</span><small>{step.label}</small></div>)}
+            </div>
+            <p className="booking-waiting-copy">Waiting for your booking ID <span className="booking-waiting-dots"><i/><i/><i/></span></p>
+          </article>
+        )}
+
       </section>
     </main>
   );
