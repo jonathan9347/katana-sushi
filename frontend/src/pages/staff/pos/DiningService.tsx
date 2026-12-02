@@ -187,7 +187,12 @@ type Props = {
   embedded?: boolean;
   initialSessionId?: string;
   onSessionSelected?: (sessionId: string) => void;
-  onTableSelected?: (selection: { tableId: string; tableNumber: number; sessionId: string | null }) => void;
+  onTableSelected?: (selection: {
+    tableId: string;
+    tableNumber: number;
+    sessionId: string | null;
+    hasUnlimitedSession: boolean;
+  }) => void;
   onReservationTableSelectionChange?: (selection: Array<{ tableId: string; tableNumber: number; capacity: number }>) => void;
   onReservationSelected?: (reservation: UpcomingReservation) => void;
   onDraftStateChange?: (hasDrafts: boolean) => void;
@@ -1120,7 +1125,10 @@ export default function DiningService({
                               onTableSelected?.({
                                 tableId: table.id,
                                 tableNumber: table.table_number,
-                                sessionId: table.active_session?.id ?? null
+                                sessionId: table.active_session?.id ?? null,
+                                hasUnlimitedSession: Boolean(table.active_session?.unlimited_sessions?.some(
+                                  (unlimitedSession) => ["active", "completed"].includes(unlimitedSession.status)
+                                ))
                               });
                             }}
                           >

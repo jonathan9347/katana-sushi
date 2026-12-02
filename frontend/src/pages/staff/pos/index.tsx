@@ -181,6 +181,7 @@ export default function PosPage() {
   );
   const [paymentOpen, setPaymentOpen] = useState(false);
   const [tableSessionOpen, setTableSessionOpen] = useState(false);
+  const [returnToTableBoardAfterSessionClose, setReturnToTableBoardAfterSessionClose] = useState(false);
   const [addingRoundGuests, setAddingRoundGuests] = useState(false);
   const [additionalGuestCount, setAdditionalGuestCount] = useState(0);
   const [pendingUnlimitedRoundId, setPendingUnlimitedRoundId] = useState<string | null>(null);
@@ -428,6 +429,8 @@ export default function PosPage() {
       setAdditionalGuestCount(0);
       setAddingRoundGuests(false);
       setTableSessionOpen(false);
+      setReturnToTableBoardAfterSessionClose(false);
+      setSelectionView("menu");
       queryClient.invalidateQueries({ queryKey: ["pos", "dining", "sessions"] });
       toast(`Round ${round.round_number} is ready. Add its products to the menu.`);
     },
@@ -753,7 +756,17 @@ export default function PosPage() {
     setBillOutCashReceived("");
     setBillOutApplyDiscount(false);
     setTableSessionOpen(false);
+    setReturnToTableBoardAfterSessionClose(false);
     setBillOutOpen(true);
+  }
+
+  function closeTableSessionDialog() {
+    setTableSessionOpen(false);
+    setAddingRoundGuests(false);
+    if (returnToTableBoardAfterSessionClose) {
+      setSelectionView("table-board");
+      setReturnToTableBoardAfterSessionClose(false);
+    }
   }
 
   function handleAddRoundContinue() {
@@ -920,10 +933,16 @@ export default function PosPage() {
     setSelectedDiningSessionId("");
     setPendingUnlimitedRoundId(null);
     setTableSessionOpen(false);
+    setReturnToTableBoardAfterSessionClose(false);
     setSelectionView("table-board");
   }
 
-  function selectTable(selection: { tableId: string; tableNumber: number; sessionId: string | null }) {
+  function selectTable(selection: {
+    tableId: string;
+    tableNumber: number;
+    sessionId: string | null;
+    hasUnlimitedSession: boolean;
+  }) {
     if (selection.sessionId !== selectedDiningSessionId) {
       setPendingUnlimitedRoundId(null);
     }
@@ -935,6 +954,11 @@ export default function PosPage() {
     });
     setSelectedDiningSessionId(selection.sessionId ?? "");
     setSelectedReservation(null);
+    const openUnlimitedSession = tableBoardPurpose === "existing_table"
+      && Boolean(selection.sessionId)
+      && selection.hasUnlimitedSession;
+    setTableSessionOpen(openUnlimitedSession);
+    setReturnToTableBoardAfterSessionClose(openUnlimitedSession);
     setSelectionView("menu");
   }
 
@@ -1193,8 +1217,7 @@ export default function PosPage() {
           ? "Add Unlimited round"
           : `Table ${activeSession?.table.table_number ?? selectedTable?.number ?? ""} session`}
         onClose={() => {
-          setTableSessionOpen(false);
-          setAddingRoundGuests(false);
+          closeTableSessionDialog();
         }}
       >
         {addingRoundGuests ? (

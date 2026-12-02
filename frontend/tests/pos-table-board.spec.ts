@@ -77,13 +77,19 @@ async function openPosWithTableMocks(
   role = "cashier",
   onCreateTable: (capacity: number) => void = () => {},
   onSeat: (tableId: string) => void = () => {},
-  onCombine: (sourceTableId: string, targetTableId: string) => void = () => {}
+  onCombine: (sourceTableId: string, targetTableId: string) => void = () => {},
+  includeUnlimitedSession = false
 ) {
   const mockedTables = tables.map((table) => ({
     ...table,
     combined_capacity: table.capacity,
     combined_table_numbers: [table.table_number],
-    active_session: table.active_session ? { ...table.active_session } : null
+    active_session: table.active_session
+      ? {
+          ...table.active_session,
+          unlimited_sessions: includeUnlimitedSession ? [{ status: "active" }] : []
+        }
+      : null
   }));
   let createdSession: {
     id: string;
@@ -133,8 +139,20 @@ async function openPosWithTableMocks(
         table: { id: "table-1", table_number: 11, capacity: 4 },
         guests: [{ id: "guest-1", guest_number: 1 }],
         orders: [],
-        unlimited_sessions: []
+        unlimited_sessions: includeUnlimitedSession ? [{
+          id: "unlimited-1",
+          pax_count: 2,
+          price_per_pax: 700,
+          status: "active",
+          ends_at: new Date(Date.now() + 90 * 60_000).toISOString(),
+          first_round_at: null,
+          extensions: []
+        }] : []
       }, ...(createdSession ? [createdSession] : [])] } });
+      return;
+    }
+    if (url.pathname === "/api/admin/unlimited/settings") {
+      await route.fulfill({ json: { settings: { price_per_person: 700, extension_minutes: 30 } } });
       return;
     }
     if (url.pathname === "/api/pos/dining/upcoming-reservations") {
@@ -293,6 +311,33 @@ test("existing-table board only selects occupied tables with a live session", as
   await expect(page.getByRole("button", { name: "Open table session tools" })).toHaveCount(0);
 });
 
+test("clicking an occupied Unlimited table opens and reopens its session popup after refresh", async ({ page }) => {
+  await openPosWithTableMocks(page, "cashier", undefined, undefined, undefined, true);
+  await page.getByRole("button", { name: "Existing table", exact: true }).click();
+
+  const tableBoard = page.getByRole("region", { name: "Table board" });
+  const occupiedTable = tableBoard.getByRole("button", { name: "Select Table 11, Occupied" });
+  await occupiedTable.click();
+
+  const sessionDialog = page.getByRole("dialog", { name: "Table 11 session" });
+  await expect(sessionDialog.getByRole("button", { name: "Start timer" })).toBeVisible();
+  await expect(sessionDialog.getByRole("button", { name: "Add round" })).toBeVisible();
+  await sessionDialog.getByRole("button", { name: "Close dialog" }).click();
+  await expect(tableBoard).toBeVisible();
+
+  await tableBoard.getByRole("button", { name: "Select Table 11, Occupied" }).click();
+  await expect(sessionDialog.getByRole("button", { name: "Start timer" })).toBeVisible();
+
+  await page.reload();
+  await page.getByRole("button", { name: "Existing table", exact: true }).click();
+  await page.getByRole("region", { name: "Table board" })
+    .getByRole("button", { name: "Select Table 11, Occupied" }).click();
+  await expect(page.getByRole("dialog", { name: "Table 11 session" })
+    .getByRole("button", { name: "Start timer" })).toBeVisible();
+  await expect(page.getByRole("dialog", { name: "Table 11 session" })
+    .getByRole("button", { name: "Add round" })).toBeVisible();
+});
+
 test("dragging one available table onto another combines them as one free group", async ({ page }) => {
   let combined: string[] = [];
   await openPosWithTableMocks(page, "cashier", undefined, undefined, (sourceId, targetId) => {
@@ -313,7 +358,7 @@ test("dragging a free table onto an occupied table shares its active session", a
   let combined: string[] = [];
   await openPosWithTableMocks(page, "cashier", undefined, undefined, (sourceId, targetId) => {
     combined = [sourceId, targetId];
-  });
+  }, true);
   await page.getByRole("button", { name: "Existing table", exact: true }).click();
 
   const tableBoard = page.getByRole("region", { name: "Table board" });
@@ -325,11 +370,9 @@ test("dragging a free table onto an occupied table shares its active session", a
   await expect(combinedTable).toBeVisible();
   await expect(combinedTable).toContainText("Order ID 01");
   await combinedTable.click();
-  const orderBuilder = page.getByRole("region", { name: "POS order builder" });
-  const sessionButton = orderBuilder.getByRole("button", { name: "Open Table 14 session" });
-  await expect(sessionButton).toBeVisible();
-  await sessionButton.click();
-  await expect(page.getByRole("dialog", { name: "Table 11 session" })).toBeVisible();
+  const sessionDialog = page.getByRole("dialog", { name: "Table 11 session" });
+  await expect(sessionDialog.getByRole("button", { name: "Start timer" })).toBeVisible();
+  await expect(sessionDialog.getByRole("button", { name: "Add round" })).toBeVisible();
 });
 
 test("table board is presented as a dialog and Escape follows the existing Back behavior", async ({ page }) => {
