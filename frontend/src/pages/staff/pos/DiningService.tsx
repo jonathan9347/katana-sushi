@@ -522,6 +522,7 @@ export default function DiningService({
     { status: "unavailable", title: "Unavailable", tables: [] }
   ];
   for (const table of tablesQuery.data ?? []) {
+    if (table.linked_to_table_id) continue;
     const status = getTableBoardStatus(table, reservationsByTableNumber.get(table.table_number));
     tableBoardSections.find((section) => section.status === status)?.tables.push(table);
   }
@@ -1093,14 +1094,14 @@ export default function DiningService({
                           onDragOver: (event: DragEvent<HTMLElement>) => handleTableDragOver(event, table),
                           onDragLeave: () => setDropTargetTableId((current) => current === table.id ? null : current),
                           onDrop: (event: DragEvent<HTMLElement>) => handleTableDrop(event, table),
-                          className: `pos-table-card ${dropTargetTableId === table.id ? "is-drop-target" : ""}`
+                          className: `pos-table-card ${isCombinedTable ? "is-combined" : ""} ${dropTargetTableId === table.id ? "is-drop-target" : ""}`
                         };
                         return canSelect ? (
                           <button
                             key={table.id}
                             {...dragProps}
                             type="button"
-                            aria-label={`${boardPurpose === "reservation" ? "Choose" : "Select"} Table ${table.table_number}, ${label}`}
+                            aria-label={`${boardPurpose === "reservation" ? "Choose" : "Select"} ${title}, ${label}`}
                             aria-pressed={boardPurpose === "reservation" ? reservationTableSelected : undefined}
                             className={`${dragProps.className} is-selectable grid min-h-20 place-items-center rounded-lg border px-2 py-2 transition ${stateClass} ${reservationTableSelected ? "is-selected" : ""}`}
                             onClick={() => {
@@ -1138,7 +1139,7 @@ export default function DiningService({
                           <article
                             key={table.id}
                             {...dragProps}
-                            aria-label={`Table ${table.table_number}, ${label}`}
+                            aria-label={`${groupNumbers.length > 1 ? `Tables ${groupNumbers.join(" + ")}` : `Table ${table.table_number}`}, ${label}`}
                             className={`${dragProps.className} grid min-h-20 place-items-center rounded-lg border px-2 py-2 ${stateClass}`}
                           >
                             {contents}
@@ -1426,7 +1427,7 @@ export default function DiningService({
                             onDragOver={(event) => handleTableDragOver(event, table)}
                             onDragLeave={() => setDropTargetTableId((current) => current === table.id ? null : current)}
                             onDrop={(event) => handleTableDrop(event, table)}
-                            className={`rounded-lg border p-3 ${stateStyle} ${dropTargetTableId === table.id ? "is-drop-target" : ""}`}
+                            className={`rounded-lg border p-3 ${stateStyle} ${groupNumbers.length > 1 ? "is-combined" : ""} ${dropTargetTableId === table.id ? "is-drop-target" : ""}`}
                           >
                             <div className="flex items-start justify-between gap-2">
                               <div>

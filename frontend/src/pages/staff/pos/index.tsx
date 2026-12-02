@@ -65,6 +65,19 @@ type PickupReceiptTransaction = PosTransaction;
 
 type PickupOrder = NewCustomerPickupOrder;
 
+type PosUnlimitedRoundItem = {
+  id: string;
+  quantity: number;
+  selling_product: { name: string };
+};
+
+type PosUnlimitedRound = {
+  id: string;
+  round_number: number;
+  pax_count: number | null;
+  items: PosUnlimitedRoundItem[];
+};
+
 type PosUnlimitedSession = {
   id: string;
   pax_count: number;
@@ -74,6 +87,7 @@ type PosUnlimitedSession = {
   ends_at: string;
   first_round_at: string | null;
   extensions: Array<{ minutes: number; created_at: string }>;
+  rounds?: PosUnlimitedRound[];
 };
 
 type PosDiningSession = {
@@ -83,7 +97,13 @@ type PosDiningSession = {
   guests: Array<{ id: string }>;
   orders: Array<{
     status: string;
-    items: Array<{ total_price: number | string }>;
+    order_type: string;
+    items: Array<{
+      id: string;
+      name_snapshot: string;
+      quantity: number;
+      total_price: number | string;
+    }>;
   }>;
   unlimited_sessions: PosUnlimitedSession[];
 };
@@ -281,6 +301,31 @@ export default function PosPage() {
   const hasCommittedTableOrders = activeSession?.orders.some((order) =>
     order.status === "committed" || order.status === "released"
   ) ?? false;
+  const sessionRounds = activeSession?.unlimited_sessions.flatMap((unlimitedSession) => {
+    let runningGuestCount: number | null = null;
+    return [...(unlimitedSession.rounds ?? [])]
+      .sort((left, right) => left.round_number - right.round_number)
+      .map((round) => {
+        if (round.round_number === 1) {
+          runningGuestCount = round.pax_count;
+        } else if (round.pax_count === null || runningGuestCount === null) {
+          runningGuestCount = null;
+        } else {
+          runningGuestCount += round.pax_count;
+        }
+
+        const guestSummary = round.round_number === 1
+          ? round.pax_count === null ? "Guests unknown" : `${round.pax_count} guests`
+          : round.pax_count === null
+            ? "Guests unknown"
+            : `+${round.pax_count} guests · ${runningGuestCount === null ? "running total unknown" : `${runningGuestCount} total`}`;
+
+        return { ...round, unlimitedSessionId: unlimitedSession.id, guestSummary };
+      });
+  }) ?? [];
+  const aLaCarteSessionItems = activeSession?.orders
+    .filter((order) => order.order_type === "ala_carte" && order.status !== "cancelled")
+    .flatMap((order) => order.items) ?? [];
   const cartKey: PosCartKey = isDineIn
     ? "dine_in_ala_carte"
     : "takeout";
@@ -613,9 +658,14 @@ export default function PosPage() {
       setSelectedDiningSessionId(order.dining_session_id);
       setPendingUnlimitedRoundId(null);
       setSelectedReservation(null);
-      setSelectionView("menu");
-      setCustomerType("existing_table");
-      setCustomerService("dine_in");
+      const returnToExistingTableBoard = customerType === "existing_table"
+        && !activeUnlimitedSession
+        && !latestCompletedUnlimitedSession;
+      if (!returnToExistingTableBoard) {
+        setSelectionView("menu");
+        setCustomerType("existing_table");
+        setCustomerService("dine_in");
+      }
       queryClient.invalidateQueries({ queryKey: ["pos", "dining", "tables"] });
       queryClient.invalidateQueries({ queryKey: ["pos", "dining", "sessions"] });
       queryClient.invalidateQueries({ queryKey: ["pos", "dining", "upcoming-reservations"] });
@@ -653,6 +703,7 @@ export default function PosPage() {
         console.error("Dine-in order printing failed", error);
         toast(`Order ${shortRef(order.order_number)} was saved, but printing failed. Please retry the print.`);
       }
+      if (returnToExistingTableBoard) beginExistingTable();
     },
     onError: (error) => {
       toast(getApiErrorMessage(error, "Unable to confirm this dine-in order."));
@@ -1022,7 +1073,18 @@ export default function PosPage() {
           ? "table-board"
           : dineInEntryType === "reservation" ? "reservation-list" : "table-board");
       } else {
-        if (items.length === 0 || dineInConfirmationMutation.isPending) return;
+        if (items.length === 0) {
+          if (
+            customerType === "existing_table"
+            && selectedDiningSessionId
+            && hasCommittedTableOrders
+            && !activeUnlimitedSession
+          ) {
+            openBillOutDialog();
+          }
+          return;
+        }
+        if (dineInConfirmationMutation.isPending) return;
         const selection = selectedReservation
           ? {
               type: "reservation" as const,
@@ -1042,7 +1104,7 @@ export default function PosPage() {
   const actionLabel = isPickupCustomer
     ? "Checkout"
     : customerType === "existing_table"
-      ? "Print order"
+      ? items.length === 0 ? "Print bill" : "Confirm and print"
       : isDineIn
         ? selectedTable ? "Confirm & Print" : selectedReservation ? "Select table/s" : "Proceed"
         : "Checkout";
@@ -1051,15 +1113,20 @@ export default function PosPage() {
     : isDineIn
       ? Boolean(selectedReservation) && !selectedTable
         ? !reservationTablesReady
-        : (Boolean(selectedTable) && items.length === 0)
-          || dineInConfirmationMutation.isPending
-          || (hasUnlimitedItems && (
+        : customerType === "existing_table" && items.length === 0
+          ? !selectedDiningSessionId
+            || !hasCommittedTableOrders
+            || Boolean(activeUnlimitedSession)
+            || billOutMutation.isPending
+          : (Boolean(selectedTable) && items.length === 0)
+            || dineInConfirmationMutation.isPending
+            || (hasUnlimitedItems && (
             !Number.isInteger(headcount)
             || headcount < 1
             || headcount > 100
             || unlimitedSettingsQuery.isError
             || !unlimitedSettingsQuery.data
-          ))
+            ))
       : items.length === 0 || checkoutMutation.isPending;
 
   const selectionContent = selectionView === "table-board" ? (
@@ -1165,11 +1232,16 @@ export default function PosPage() {
           selectionSummary={selectedTable
             ? selectedReservation
               ? `${selectedReservation.name} · ${selectedReservation.time} · Table${selectedTable.tableNumbers.length === 1 ? "" : "s"} ${selectedTable.tableNumbers.join(", ")} selected`
-              : `Table ${selectedTable.number} selected`
+              : `Table ${activeSession?.table.table_number ?? selectedTable.number} selected`
             : selectedReservation
               ? `${selectedReservation.name} · ${selectedReservation.time} · ${selectedReservation.partySize} guests · choose table(s)`
               : null}
-          onOpenTableSession={() => setTableSessionOpen(true)}
+          onOpenTableSession={
+            customerType === "existing_table"
+            && (activeUnlimitedSession || latestCompletedUnlimitedSession || orderType === "unlimited")
+              ? () => setTableSessionOpen(true)
+              : undefined
+          }
           currentOrderPath={currentOrderPath}
           onClearCurrentOrder={clearCurrentOrderPath}
           customerService={customerService}
@@ -1219,6 +1291,7 @@ export default function PosPage() {
         onClose={() => {
           closeTableSessionDialog();
         }}
+        panelClassName="max-w-5xl"
       >
         {addingRoundGuests ? (
           <div className="grid justify-items-center gap-4">
@@ -1269,7 +1342,12 @@ export default function PosPage() {
         ) : !activeSession ? (
           <p role="status" className="text-sm text-slate-600">Loading the active table session...</p>
         ) : (
-          <div className="grid gap-4">
+          <div
+            data-testid="table-session-layout"
+            className="table-session-layout grid gap-5 md:grid-cols-[minmax(16rem,0.85fr)_minmax(0,1.15fr)]"
+          >
+            <section aria-label="Actions" className="grid content-start gap-4">
+              <h3 className="text-sm font-bold uppercase tracking-wide text-slate-700">Actions</h3>
             {activeUnlimitedSession?.first_round_at ? (
               <>
                 <UnlimitedTimer
@@ -1413,6 +1491,48 @@ export default function PosPage() {
             {(carts.dine_in_ala_carte.length > 0 || carts.dine_in_unlimited.length > 0) && (
               <p className="text-xs text-slate-600">Commit or clear the cart before ending the session or printing the bill.</p>
             )}
+            </section>
+            <section
+              aria-label="Order status"
+              tabIndex={0}
+              className="max-h-[60vh] min-h-0 overflow-y-auto rounded-lg border border-slate-200 bg-slate-50 p-4"
+            >
+              <h3 className="text-sm font-bold uppercase tracking-wide text-slate-700">Order status</h3>
+              <div className="mt-4 grid gap-3">
+                {sessionRounds.length > 0 ? sessionRounds.map((round) => (
+                  <section key={`${round.unlimitedSessionId}-${round.id}`} className="rounded-md border border-slate-200 bg-white p-3">
+                    <div className="flex flex-wrap items-baseline justify-between gap-2">
+                      <h4 className="font-semibold text-slate-900">Round {round.round_number}</h4>
+                      <p className="text-sm text-slate-600">{round.guestSummary}</p>
+                    </div>
+                    {round.items.length > 0 ? (
+                      <ul className="mt-2 grid gap-1 text-sm text-slate-700">
+                        {round.items.map((item) => (
+                          <li key={item.id}>{item.quantity} × {item.selling_product.name}</li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <p className="mt-2 text-sm text-slate-500">No items yet.</p>
+                    )}
+                  </section>
+                )) : (
+                  <p className="text-sm text-slate-500">No Unlimited rounds recorded yet.</p>
+                )}
+                {aLaCarteSessionItems.length > 0 && (
+                  <section className="rounded-md border border-slate-200 bg-white p-3">
+                    <h4 className="font-semibold text-slate-900">A la carte items</h4>
+                    <ul className="mt-2 grid gap-1 text-sm text-slate-700">
+                      {aLaCarteSessionItems.map((item) => (
+                        <li key={item.id}>{item.quantity} × {item.name_snapshot}</li>
+                      ))}
+                    </ul>
+                  </section>
+                )}
+                {sessionRounds.length === 0 && aLaCarteSessionItems.length === 0 && (
+                  <p className="text-sm text-slate-500">No ordered items yet.</p>
+                )}
+              </div>
+            </section>
           </div>
         )}
       </Dialog>
@@ -1500,6 +1620,18 @@ export default function PosPage() {
                 <section className="grid gap-1">
                   <p className="font-semibold text-slate-800">A la carte items</p>
                   {billOutPreviewQuery.data.a_la_carte_lines.map((line, index) => (
+                    <TotalLine
+                      key={`${line.name}-${index}`}
+                      label={`${line.quantity} × ${line.name}`}
+                      value={line.total_price}
+                    />
+                  ))}
+                </section>
+              )}
+              {billOutPreviewQuery.data.unlimited_order_lines.length > 0 && (
+                <section className="grid gap-1">
+                  <p className="font-semibold text-slate-800">Add-ons</p>
+                  {billOutPreviewQuery.data.unlimited_order_lines.map((line, index) => (
                     <TotalLine
                       key={`${line.name}-${index}`}
                       label={`${line.quantity} × ${line.name}`}

@@ -578,14 +578,14 @@ export default function PosOrderBuilder({
 
           </CardContent>
           <div className="pos-order-footer pos-cart-totals grid gap-2 border-t border-slate-200 pt-4 text-sm">
-              <div className="pos-cart-total-line"><span>Subtotal</span><span>{amount(subtotal)}</span></div>
+              <div className="pos-cart-total-line flex items-center justify-between gap-4"><span>Subtotal</span><span>{amount(subtotal)}</span></div>
               {hasUnlimitedItems && unlimitedPackageEstimate !== null && (
-                <div className="pos-cart-total-line">
+                <div className="pos-cart-total-line flex items-center justify-between gap-4">
                   <span>Unli</span>
                   <span>{amount(unlimitedPackageEstimate)}</span>
                 </div>
               )}
-              <div className="pos-cart-total-line pos-cart-grand-total"><span>Total</span><span>{money(total)}</span></div>
+              <div className="pos-cart-total-line pos-cart-grand-total flex items-center justify-between gap-4"><span>Total</span><span>{money(total)}</span></div>
               {!actionInSelectionView && (
                 <Button
                   className={`pos-primary-action mt-2 min-h-12${actionPending ? " is-processing" : ""}${showActionSuccess ? " is-success" : ""}`}

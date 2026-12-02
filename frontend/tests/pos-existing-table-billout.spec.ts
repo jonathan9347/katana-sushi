@@ -21,7 +21,18 @@ function activeSession(unlimitedSessions: Array<Record<string, unknown>> = []) {
     table_id: "table-4",
     table: { id: "table-4", table_number: 4, capacity: 10 },
     guests: Array.from({ length: 10 }, (_, index) => ({ id: `guest-${index + 1}` })),
-    orders: [] as Array<{ status: string; items: Array<{ total_price: number }> }>,
+    orders: [] as Array<{
+      status: string;
+      order_type?: string;
+      items: Array<{
+        id?: string;
+        name_snapshot?: string;
+        quantity?: number;
+        unit_price?: number;
+        total_price: number;
+        order_type?: string;
+      }>;
+    }>,
     unlimited_sessions: unlimitedSessions
   };
 }
@@ -211,9 +222,16 @@ test("existing table order can be committed, previewed with Senior/PWD discount,
   await expect(cartPanel.locator(".pos-cart-line-name")).toHaveCSS("white-space", "nowrap");
   await cartPanel.getByRole("button", { name: "Remove Sushi Set" }).click();
   await expect(cartPanel).toContainText("Your cart is empty");
-  await page.getByRole("button", { name: /Sushi Set Sushi/ }).click();
 
-  await orderBuilder.getByRole("button", { name: "Print order" }).click();
+  await expect(orderBuilder.getByRole("button", { name: "Open Table 4 session" })).toHaveCount(0);
+  await expect(orderBuilder.getByRole("button", { name: "Print bill", exact: true })).toBeDisabled();
+  await orderBuilder.getByRole("button", { name: /Sushi Set Sushi/ }).click();
+  await expect(orderBuilder.getByRole("button", { name: "Confirm and print", exact: true })).toBeVisible();
+  await cartPanel.getByRole("button", { name: "Remove Sushi Set" }).click();
+  await expect(orderBuilder.getByRole("button", { name: "Print bill", exact: true })).toBeDisabled();
+  await orderBuilder.getByRole("button", { name: /Sushi Set Sushi/ }).click();
+
+  await orderBuilder.getByRole("button", { name: "Confirm and print", exact: true }).click();
   const slip = await expectReceiptPrint(page, "Order DO-001");
   await expect(slip.locator("body")).toContainText("DO-001");
   await expect(slip.locator("body")).toContainText("TABLE 4");
@@ -226,9 +244,10 @@ test("existing table order can be committed, previewed with Senior/PWD discount,
   await finishReceiptPrint(page);
   expect(confirmationCount).toBe(1);
 
-  await page.getByRole("button", { name: "Open Table 4 session" }).click();
-  const tableSessionDialog = page.getByRole("dialog", { name: "Table 4 session" });
-  await tableSessionDialog.getByRole("button", { name: "Print Bill", exact: true }).click();
+  await page.getByRole("button", { name: "Select Table 4, Occupied" }).click();
+  await expect(orderBuilder.getByRole("button", { name: "Open Table 4 session" })).toHaveCount(0);
+  await expect(orderBuilder.getByRole("button", { name: "Print bill", exact: true })).toBeEnabled();
+  await orderBuilder.getByRole("button", { name: "Print bill", exact: true }).click();
   const billOut = page.getByRole("dialog", { name: "Print Bill Table 4" });
   await expect(billOut.getByLabel("Bill-out guest count")).toHaveCount(0);
   await expect(billOut.getByLabel("Senior/PWD guest count")).toHaveCount(0);
@@ -272,7 +291,6 @@ test("existing table order can be committed, previewed with Senior/PWD discount,
   const receiptTotal = printedAmount(await receipt.locator("body").innerText(), "TOTAL PAID");
   expect(billSlipTotal).toBe(receiptTotal);
   expect(receiptTotal).toBe(940);
-  await expect(receipt.locator("body")).toContainText("PHP 940.00");
   await finishReceiptPrint(page);
   expect(checkoutBody).not.toBeNull();
   expect(Number((checkoutBody as Record<string, unknown> | null)?.cashReceived)).toBe(1000);
@@ -361,8 +379,8 @@ test("bill-out warns when the charged total differs from the printed preview", a
   await page.goto("/staff/pos");
   await page.getByRole("button", { name: "Existing table", exact: true }).click();
   await page.getByRole("button", { name: "Select Table 4, Occupied" }).click();
-  await page.getByRole("button", { name: "Open Table 4 session" }).click();
-  await page.getByRole("dialog", { name: "Table 4 session" }).getByRole("button", { name: "Print Bill", exact: true }).click();
+  await page.getByRole("region", { name: "POS order builder" })
+    .getByRole("button", { name: "Print bill", exact: true }).click();
   const billOut = page.getByRole("dialog", { name: "Print Bill Table 4" });
   await printBillAndContinue(page, billOut);
   const checkout = page.getByRole("dialog", { name: "Checkout Table 4" });
@@ -475,15 +493,15 @@ test("Mixed Unlimited and a-la-carte table bill out offers a discount on the a-l
         table_number: 4,
         guest_count: 10,
         a_la_carte_lines: [{ name: "Sushi Set", quantity: 1, unit_price: 1000, total_price: 1000 }],
-        unlimited_order_lines: [],
+        unlimited_order_lines: [{ name: "Iced Tea", quantity: 1, unit_price: 200, total_price: 200 }],
         unlimited_lines: [{ name: "Unlimited package", quantity: 10, unit_price: 700, total_price: 7000 }],
         leftover_lines: [],
-        subtotal: 8000,
+        subtotal: 8200,
         discount_base_snapshot: 1000,
         discount_rate_snapshot: 0.2,
         discounted_guest_count: seniorPwdCount,
         discount_amount: discountAmount,
-        total: 8000 - discountAmount
+        total: 8200 - discountAmount
       } });
       return;
     }
@@ -500,7 +518,10 @@ test("Mixed Unlimited and a-la-carte table bill out offers a discount on the a-l
   await billOut.getByRole("button", { name: "Apply Discount" }).click();
   await billOut.getByLabel("Senior/PWD guest count").fill("3");
   await expect(billOut).toContainText("Senior/PWD discount (3 guests × 20% of PHP 1,000.00 a-la-carte total)");
-  await expect(billOut).toContainText("PHP 7,940.00");
+  await expect(billOut).toContainText("Add-ons");
+  await expect(billOut).toContainText("1 × Iced Tea");
+  await expect(billOut).toContainText("PHP 200.00");
+  await expect(billOut).toContainText("PHP 8,140.00");
 });
 
 test("Unlimited menu filters are hidden in a-la-carte mode and default to included products", async ({ page }) => {
@@ -751,6 +772,19 @@ test("Unlimited rounds keep the timer explicit and print a per-round bill breakd
   currentSession.guests = [];
   let unlimitedSession: Record<string, unknown> | null = null;
   let nextOrder = 0;
+  type MockRound = {
+    id: string;
+    round_number: number;
+    pax_count: number | null;
+    items: Array<{ id: string; quantity: number; selling_product: { name: string } }>;
+  };
+  function refreshCurrentSession() {
+    const orders = currentSession?.orders ?? [];
+    currentSession = activeSession(unlimitedSession ? [unlimitedSession] : []);
+    currentSession.guests = [];
+    currentSession.orders = orders;
+  }
+
   await signIn(page);
   await page.route("**/api/**", async (route) => {
     const url = new URL(route.request().url());
@@ -770,7 +804,11 @@ test("Unlimited rounds keep the timer explicit and print a per-round bill breakd
       await route.fulfill({ json: { tables: [{
         id: "table-4", table_number: 4, capacity: 10, status: "occupied",
         linked_to_table_id: null, unavailable_reason: null,
-        active_session: { id: "session-1", guests: [] }
+        active_session: {
+          id: "session-1",
+          guests: currentSession?.guests ?? [],
+          unlimited_sessions: currentSession?.unlimited_sessions ?? []
+        }
       }] } });
       return;
     }
@@ -793,10 +831,11 @@ test("Unlimited rounds keep the timer explicit and print a per-round bill breakd
           ends_at: new Date(now.getTime() + 90 * 60_000).toISOString(),
           created_at: now.toISOString(),
           extensions: [],
-          rounds: [{ id: "round-1", round_number: 1, pax_count: paxCount }]
+          rounds: [{ id: "round-1", round_number: 1, pax_count: paxCount, items: [] }]
         };
       }
-      const items = (body.items as Array<Record<string, unknown>>).map((item, index) => {
+      const submittedItems = body.items as Array<Record<string, unknown>>;
+      const items = submittedItems.map((item, index) => {
         const itemProduct = [product, includedProduct].find(({ id }) => id === item.productId)!;
         const unitPrice = Number(item.expectedUnitPrice);
         return {
@@ -804,12 +843,32 @@ test("Unlimited rounds keep the timer explicit and print a per-round bill breakd
           name_snapshot: itemProduct.name,
           quantity: Number(item.quantity),
           unit_price: unitPrice,
-          total_price: unitPrice * Number(item.quantity)
+          total_price: unitPrice * Number(item.quantity),
+          order_type: String(item.orderType ?? body.orderType)
         };
       });
-      currentSession = activeSession([unlimitedSession]);
-      currentSession.guests = [];
-      currentSession.orders = [{ status: "committed", items }];
+      const rounds = (unlimitedSession?.rounds as MockRound[] | undefined) ?? [];
+      const targetRoundId = String(body.unlimitedRoundId ?? rounds[0]?.id ?? "");
+      const targetRound = rounds.find((round) => round.id === targetRoundId);
+      if (targetRound) {
+        targetRound.items = submittedItems
+          .filter((item) => item.orderType === "unlimited")
+          .map((item, index) => {
+            const itemProduct = [product, includedProduct].find(({ id }) => id === item.productId)!;
+            return {
+              id: `round-item-${targetRound.round_number}-${index}`,
+              quantity: Number(item.quantity),
+              selling_product: { name: itemProduct.name }
+            };
+          });
+      }
+      refreshCurrentSession();
+      if (currentSession) {
+        const aLaCarteItems = items.filter((item) => item.order_type === "ala_carte");
+        currentSession.orders = aLaCarteItems.length > 0
+          ? [{ status: "committed", order_type: "ala_carte", items: aLaCarteItems }]
+          : [];
+      }
       nextOrder += 1;
       await route.fulfill({
         status: 201,
@@ -839,33 +898,30 @@ test("Unlimited rounds keep the timer explicit and print a per-round bill breakd
         ends_at: new Date(now.getTime() + 90 * 60_000).toISOString(),
         created_at: now.toISOString(),
         extensions: [],
-        rounds: (unlimitedSession?.rounds as Array<{ id: string; round_number: number; pax_count: number }> | undefined)
-          ?? [{ id: "round-1", round_number: 1, pax_count: Number(route.request().postDataJSON().paxCount) }]
+        rounds: (unlimitedSession?.rounds as MockRound[] | undefined)
+          ?? [{ id: "round-1", round_number: 1, pax_count: Number(route.request().postDataJSON().paxCount), items: [] }]
       };
-      currentSession = activeSession([unlimitedSession]);
-      currentSession.guests = [];
+      refreshCurrentSession();
       await route.fulfill({ status: 201, json: { unlimited_session: unlimitedSession } });
       return;
     }
     if (url.pathname === "/api/pos/dining/unlimited-sessions/unlimited-1/rounds" && route.request().method() === "POST") {
       const additionalGuests = Number((route.request().postDataJSON() as { additionalGuests: number }).additionalGuests);
       roundRequests.push(additionalGuests);
-      const rounds = (unlimitedSession?.rounds as Array<{ id: string; round_number: number; pax_count: number }>) ?? [];
-      const round = { id: `round-${rounds.length + 1}`, round_number: rounds.length + 1, pax_count: additionalGuests };
+      const rounds = (unlimitedSession?.rounds as MockRound[]) ?? [];
+      const round = { id: `round-${rounds.length + 1}`, round_number: rounds.length + 1, pax_count: additionalGuests, items: [] };
       unlimitedSession = {
         ...unlimitedSession,
         pax_count: Number(unlimitedSession?.pax_count ?? 0) + additionalGuests,
         rounds: [...rounds, round]
       };
-      currentSession = activeSession([unlimitedSession]);
-      currentSession.guests = [];
+      refreshCurrentSession();
       await route.fulfill({ status: 201, json: { round, unlimited_session: unlimitedSession } });
       return;
     }
     if (url.pathname === "/api/pos/dining/unlimited-sessions/unlimited-1/end" && route.request().method() === "POST") {
       if (unlimitedSession) unlimitedSession = { ...unlimitedSession, status: "completed" };
-      currentSession = activeSession(unlimitedSession ? [unlimitedSession] : []);
-      currentSession.guests = [];
+      refreshCurrentSession();
       await route.fulfill({ json: { unlimited_session: unlimitedSession } });
       return;
     }
@@ -907,7 +963,7 @@ test("Unlimited rounds keep the timer explicit and print a per-round bill breakd
   await builder.getByRole("group", { name: "Filter menu for Unlimited" }).getByRole("button", { name: "All" }).click();
   await builder.getByRole("button", { name: /Sushi Set/ }).click();
   await builder.getByRole("button", { name: /Included Roll/ }).click();
-  await builder.getByRole("button", { name: "Print order" }).click();
+  await builder.getByRole("button", { name: "Confirm and print", exact: true }).click();
   const firstSlip = await expectReceiptPrint(page, "Order DO-ROUND-1");
   await expect(firstSlip.locator("body")).toContainText("ORDER SLIP");
   await finishReceiptPrint(page);
@@ -915,9 +971,13 @@ test("Unlimited rounds keep the timer explicit and print a per-round bill breakd
   expect(unlimitedSession?.first_round_at).toBeNull();
   await expect(page.getByText("Time Remaining")).toHaveCount(0);
 
-  await page.getByRole("button", { name: "Open Table 4 session" }).click();
+  await page.getByRole("button", { name: "Select Table 4, Occupied" }).click();
   const sessionDialog = page.getByRole("dialog", { name: "Table 4 session" });
+  const firstRoundStatus = sessionDialog.getByRole("region", { name: "Order status" });
   await expect(sessionDialog.getByText("The timer has not started.")).toBeVisible();
+  await expect(firstRoundStatus.getByRole("heading", { name: "Round 1", exact: true })).toBeVisible();
+  await expect(firstRoundStatus).toContainText("1 × Included Roll");
+  await expect(firstRoundStatus).toContainText("1 × Sushi Set");
   await sessionDialog.getByRole("button", { name: "Add round" }).click();
   const firstRoundDialog = page.getByRole("dialog", { name: "Add Unlimited round" });
   await expect(firstRoundDialog.getByLabel("Additional guest count")).toHaveText("0");
@@ -943,7 +1003,7 @@ test("Unlimited rounds keep the timer explicit and print a per-round bill breakd
   await builder.getByRole("group", { name: "Filter menu for Unlimited" }).getByRole("button", { name: "All" }).click();
   await builder.getByRole("button", { name: /Sushi Set/ }).click();
   await builder.getByRole("button", { name: /Included Roll/ }).click();
-  await builder.getByRole("button", { name: "Print order" }).click();
+  await builder.getByRole("button", { name: "Confirm and print", exact: true }).click();
   const secondSlip = await expectReceiptPrint(page, "Order DO-ROUND-2");
   await expect(secondSlip.locator("body")).toContainText("ORDER SLIP");
   await finishReceiptPrint(page);
@@ -951,6 +1011,10 @@ test("Unlimited rounds keep the timer explicit and print a per-round bill breakd
 
   await page.getByRole("button", { name: "Open Table 4 session" }).click();
   const runningDialog = page.getByRole("dialog", { name: "Table 4 session" });
+  const runningOrderStatus = runningDialog.getByRole("region", { name: "Order status" });
+  await expect(runningOrderStatus.getByText("1 × Included Roll", { exact: true })).toHaveCount(2);
+  const thirdRound = runningOrderStatus.locator("section").filter({ hasText: "Round 3" });
+  await expect(thirdRound).toContainText("1 × Included Roll");
   await runningDialog.getByRole("button", { name: "End session", exact: true }).click();
   await expect(runningDialog.getByRole("button", { name: "Print Bill", exact: true })).toBeVisible();
   await runningDialog.getByRole("button", { name: "Print Bill", exact: true }).click();
@@ -969,6 +1033,137 @@ test("Unlimited rounds keep the timer explicit and print a per-round bill breakd
   expect(printedBillText).toContain("Subtotal");
   expect(printedBillText).toContain("TOTAL TO PAY");
   await finishReceiptPrint(page);
+});
+
+test("session popup shows round and a-la-carte order status with the canonical table name", async ({ page }) => {
+  const now = new Date();
+  const rounds = Array.from({ length: 12 }, (_, index) => {
+    const roundNumber = index + 1;
+    return {
+      id: `round-${roundNumber}`,
+      round_number: roundNumber,
+      pax_count: roundNumber === 1 ? 2 : roundNumber === 2 ? 1 : roundNumber === 3 ? null : 0,
+      items: roundNumber === 1
+        ? [{ id: "round-item-1", quantity: 2, selling_product: { name: "Salmon Roll" } }]
+        : []
+    };
+  });
+  const session = {
+    id: "session-6",
+    status: "active",
+    table: { id: "table-6", table_number: 6 },
+    guests: [],
+    orders: [{
+      id: "a-la-carte-order",
+      status: "committed",
+      order_type: "ala_carte",
+      items: [{
+        id: "a-la-carte-item",
+        name_snapshot: "A la carte Maki",
+        quantity: 2,
+        total_price: 2000
+      }]
+    }],
+    unlimited_sessions: [{
+      id: "unlimited-1",
+      pax_count: 3,
+      price_per_pax: 1500,
+      status: "active",
+      created_at: now.toISOString(),
+      first_round_at: new Date(now.getTime() - 5 * 60_000).toISOString(),
+      ends_at: new Date(now.getTime() + 85 * 60_000).toISOString(),
+      extensions: [],
+      rounds
+    }]
+  };
+  const tableSession = {
+    id: "session-6",
+    display_order_id: "01",
+    guests: [],
+    orders: [{ order_type: "ala_carte", items: [{ unit_price: 1000 }] }],
+    unlimited_sessions: [{ status: "active" }]
+  };
+
+  await signIn(page);
+  await page.route("**/api/**", async (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname === "/api/products") {
+      await route.fulfill({ json: { products: [] } });
+      return;
+    }
+    if (url.pathname === "/api/settings/system") {
+      await route.fulfill({ json: { settings: {} } });
+      return;
+    }
+    if (url.pathname === "/api/admin/unlimited/settings") {
+      await route.fulfill({ json: { settings: { price_per_person: 1500, extension_minutes: 30 } } });
+      return;
+    }
+    if (url.pathname === "/api/pos/dining/upcoming-reservations") {
+      await route.fulfill({ json: { reservations: [] } });
+      return;
+    }
+    if (url.pathname === "/api/pos/dining/tables") {
+      const combinedTables = [5, 6].map((tableNumber) => ({
+        id: `table-${tableNumber}`,
+        table_number: tableNumber,
+        capacity: 4,
+        combined_capacity: 8,
+        combined_table_numbers: [5, 6],
+        status: "occupied",
+        linked_to_table_id: tableNumber === 5 ? null : "table-5",
+        unavailable_reason: null,
+        active_session: tableSession
+      }));
+      await route.fulfill({ json: { tables: combinedTables } });
+      return;
+    }
+    if (url.pathname === "/api/pos/dining/sessions" && route.request().method() === "GET") {
+      await route.fulfill({ json: { sessions: [session] } });
+      return;
+    }
+    await route.fulfill({ json: {} });
+  });
+
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto("/staff/pos");
+  await page.getByRole("button", { name: "Existing table", exact: true }).click();
+  await page.getByRole("region", { name: "Table board" })
+    .getByRole("button", { name: "Select Tables 5 + 6, Occupied" }).click();
+
+  const sessionDialog = page.getByRole("dialog", { name: "Table 6 session" });
+  const actions = sessionDialog.getByRole("region", { name: "Actions" });
+  const orderStatus = sessionDialog.getByRole("region", { name: "Order status" });
+  await expect(actions).toBeVisible();
+  await expect(actions.getByText("Time Remaining")).toBeVisible();
+  await expect(actions.getByRole("button", { name: "Extend (30 min, no fee)" })).toBeVisible();
+  await expect(actions.getByRole("button", { name: "Add round" })).toBeVisible();
+  await expect(actions.getByRole("button", { name: "End session" })).toBeVisible();
+  await expect(orderStatus.getByRole("heading", { name: "Round 1", exact: true })).toBeVisible();
+  await expect(orderStatus).toContainText("2 guests");
+  await expect(orderStatus).toContainText("2 × Salmon Roll");
+  await expect(orderStatus.getByRole("heading", { name: "Round 2", exact: true })).toBeVisible();
+  await expect(orderStatus).toContainText("+1 guests · 3 total");
+  await expect(orderStatus.getByRole("heading", { name: "Round 3", exact: true })).toBeVisible();
+  await expect(orderStatus).toContainText("Guests unknown");
+  await expect(orderStatus).toContainText("No items yet.");
+  await expect(orderStatus.getByRole("heading", { name: "A la carte items" })).toBeVisible();
+  await expect(orderStatus).toContainText("2 × A la carte Maki");
+  await expect(page.getByRole("button", { name: "Open Table 6 session" }))
+    .toHaveText("Table 6 selected");
+
+  const scrollMetrics = await orderStatus.evaluate((element) => ({
+    scrollHeight: element.scrollHeight,
+    clientHeight: element.clientHeight,
+    overflowY: getComputedStyle(element).overflowY
+  }));
+  expect(scrollMetrics.overflowY).toBe("auto");
+  expect(scrollMetrics.scrollHeight).toBeGreaterThan(scrollMetrics.clientHeight);
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  const columns = await sessionDialog.getByTestId("table-session-layout")
+    .evaluate((element) => getComputedStyle(element).gridTemplateColumns.split(" ").length);
+  expect(columns).toBe(1);
 });
 
 test("one table cart keeps regular a-la-carte and Unlimited items together with separate pricing", async ({ page }) => {
@@ -1076,7 +1271,7 @@ test("one table cart keeps regular a-la-carte and Unlimited items together with 
   expect(await cartTotals.locator(".pos-cart-grand-total span:last-child").evaluate((element) => getComputedStyle(element).fontSize)).toBe("16px");
   await expect(builder).toContainText("PHP 4,750.00");
 
-  await page.getByRole("button", { name: "Print order" }).click();
+  await page.getByRole("button", { name: "Confirm and print", exact: true }).click();
   const slip = await expectReceiptPrint(page, "Order DO-MIXED-001");
   await expect(slip.locator("body")).toContainText("DO-MIXED-001");
   await finishReceiptPrint(page);
@@ -1089,4 +1284,210 @@ test("one table cart keeps regular a-la-carte and Unlimited items together with 
       { productId: "unlimited-1", quantity: 1, orderType: "unlimited", expectedUnitPrice: 0 }
     ]
   });
+});
+
+test("an a-la-carte table becomes an unstarted Unlimited session and keeps both bill sections", async ({ page }) => {
+  const includedProduct = {
+    id: "included-roll",
+    name: "Included Roll",
+    category: "Sushi",
+    price: 500,
+    is_available: true,
+    available_stock: 20,
+    cart_compatibility: {
+      a_la_carte: { allowed: false, classification: "unlimited_only" },
+      unlimited: { allowed: true, classification: "unlimited_only" }
+    }
+  };
+  const currentSession = activeSession();
+  currentSession.orders = [{
+    status: "committed",
+    order_type: "ala_carte",
+    items: [{ name_snapshot: "Sushi Set", quantity: 1, unit_price: 1000, total_price: 1000 }]
+  }];
+  let unlimitedSession: Record<string, unknown> | null = null;
+  let confirmationBody: Record<string, unknown> | null = null;
+
+  await signIn(page);
+  await page.route("**/api/**", async (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname === "/api/products") {
+      await route.fulfill({ json: { products: [product, includedProduct] } });
+      return;
+    }
+    if (url.pathname === "/api/settings/system") {
+      await route.fulfill({ json: { settings: {} } });
+      return;
+    }
+    if (url.pathname === "/api/admin/unlimited/settings") {
+      await route.fulfill({ json: { settings: { price_per_person: 1500, extension_minutes: 30 } } });
+      return;
+    }
+    if (url.pathname === "/api/pos/dining/tables") {
+      await route.fulfill({ json: { tables: [{
+        id: "table-4",
+        table_number: 4,
+        capacity: 10,
+        status: "occupied",
+        linked_to_table_id: null,
+        unavailable_reason: null,
+        active_session: {
+          id: "session-1",
+          display_order_id: "01",
+          guests: currentSession.guests,
+          orders: currentSession.orders,
+          unlimited_sessions: currentSession.unlimited_sessions
+        }
+      }] } });
+      return;
+    }
+    if (url.pathname === "/api/pos/dining/sessions" && route.request().method() === "GET") {
+      await route.fulfill({ json: { sessions: [currentSession] } });
+      return;
+    }
+    if (url.pathname === "/api/pos/dining/confirm-order") {
+      confirmationBody = route.request().postDataJSON() as Record<string, unknown>;
+      const bodyItems = confirmationBody.items as Array<Record<string, unknown>>;
+      const now = new Date();
+      unlimitedSession = {
+        id: "unlimited-1",
+        pax_count: Number(confirmationBody.paxCount),
+        price_per_pax: 1500,
+        status: "active",
+        first_round_at: null,
+        ends_at: new Date(now.getTime() + 90 * 60_000).toISOString(),
+        created_at: now.toISOString(),
+        extensions: [],
+        rounds: [{
+          id: "round-1",
+          round_number: 1,
+          pax_count: Number(confirmationBody.paxCount),
+          items: bodyItems
+            .filter((item) => item.orderType === "unlimited")
+            .map((item) => ({
+              id: "round-item-1",
+              quantity: Number(item.quantity),
+              selling_product: { name: "Included Roll" }
+            }))
+        }]
+      };
+      currentSession.unlimited_sessions = [unlimitedSession];
+      currentSession.orders.push({
+        status: "committed",
+        order_type: "unlimited",
+        items: [{
+          name_snapshot: "Included Roll",
+          quantity: 1,
+          unit_price: 0,
+          total_price: 0,
+          order_type: "unlimited"
+        }]
+      });
+      await route.fulfill({
+        status: 201,
+        json: {
+          replayed: false,
+          order: {
+            id: "mixed-order-1",
+            dining_session_id: "session-1",
+            order_number: "DO-MIXED-001",
+            table_number_snapshot: 4,
+            created_at: now.toISOString(),
+            items: [{
+              id: "included-line-1",
+              name_snapshot: "Included Roll",
+              quantity: 1,
+              unit_price: 0,
+              total_price: 0
+            }]
+          }
+        }
+      });
+      return;
+    }
+    if (url.pathname === "/api/pos/dining/sessions/session-1/unlimited-sessions" && route.request().method() === "POST") {
+      const now = new Date();
+      unlimitedSession = {
+        ...unlimitedSession,
+        first_round_at: now.toISOString(),
+        ends_at: new Date(now.getTime() + 90 * 60_000).toISOString()
+      };
+      currentSession.unlimited_sessions = [unlimitedSession];
+      await route.fulfill({ status: 201, json: { unlimited_session: unlimitedSession } });
+      return;
+    }
+    if (url.pathname === "/api/pos/dining/unlimited-sessions/unlimited-1/end" && route.request().method() === "POST") {
+      unlimitedSession = { ...unlimitedSession, status: "completed" };
+      currentSession.unlimited_sessions = [unlimitedSession];
+      await route.fulfill({ json: { unlimited_session: unlimitedSession } });
+      return;
+    }
+    if (url.pathname === "/api/pos/dining/sessions/session-1/checkout-preview") {
+      await route.fulfill({ json: {
+        session_id: "session-1",
+        table_number: 4,
+        guest_count: 10,
+        a_la_carte_lines: [{ name: "Sushi Set", quantity: 1, unit_price: 1000, total_price: 1000 }],
+        unlimited_order_lines: [{ name: "Included Roll", quantity: 1, unit_price: 0, total_price: 0 }],
+        unlimited_lines: [{ name: "Unlimited round 1", quantity: 2, unit_price: 1500, total_price: 3000 }],
+        leftover_lines: [],
+        subtotal: 4000,
+        unlimited_amount: 3000,
+        leftover_amount: 0,
+        discount_base_snapshot: 1000,
+        discount_rate_snapshot: 0.2,
+        discounted_guest_count: 0,
+        discount_amount: 0,
+        total: 4000
+      } });
+      return;
+    }
+    await route.fulfill({ json: {} });
+  });
+
+  await page.goto("/staff/pos");
+  await page.getByRole("button", { name: "Existing table", exact: true }).click();
+  await page.getByRole("button", { name: "Select Table 4, Occupied" }).click();
+  const builder = page.getByRole("region", { name: "POS order builder" });
+  await expect(page.getByRole("dialog", { name: "Table 4 session" })).toHaveCount(0);
+  await expect(builder.getByRole("button", { name: "Open Table 4 session" })).toHaveCount(0);
+  await expect(builder.getByRole("button", { name: "Print bill", exact: true })).toBeEnabled();
+
+  await builder.getByRole("button", { name: "Unlimited", exact: true }).click();
+  await builder.getByRole("button", { name: "Increase headcount" }).click();
+  await builder.getByRole("button", { name: /Included Roll/ }).click();
+  await expect(builder.getByRole("button", { name: "Confirm and print", exact: true })).toBeVisible();
+  await builder.getByRole("button", { name: "Confirm and print", exact: true }).click();
+  const orderSlip = await expectReceiptPrint(page, "Order DO-MIXED-001");
+  await expect(orderSlip.locator("body")).toContainText("ORDER SLIP");
+  await finishReceiptPrint(page);
+  expect(confirmationBody).toMatchObject({
+    orderType: "unlimited",
+    paxCount: 2,
+    items: [{ productId: "included-roll", quantity: 1, orderType: "unlimited", expectedUnitPrice: 0 }]
+  });
+
+  await page.getByRole("button", { name: "Select Table 4, Occupied" }).click();
+  const sessionDialog = page.getByRole("dialog", { name: "Table 4 session" });
+  await expect(sessionDialog.getByText("The timer has not started.")).toBeVisible();
+  await expect(sessionDialog.getByText("Time Remaining")).toHaveCount(0);
+  const orderStatus = sessionDialog.getByRole("region", { name: "Order status" });
+  await expect(orderStatus).toContainText("2 guests");
+  await expect(orderStatus).toContainText("1 × Included Roll");
+  await expect(orderStatus).toContainText("1 × Sushi Set");
+  await sessionDialog.getByRole("button", { name: "Start timer" }).click();
+  await expect(sessionDialog.getByText("Time Remaining")).toBeVisible();
+  await sessionDialog.getByRole("button", { name: "End session", exact: true }).click();
+  await sessionDialog.getByRole("button", { name: "Print Bill", exact: true }).click();
+
+  const billDialog = page.getByRole("dialog", { name: "Print Bill Table 4" });
+  await expect(billDialog).toContainText("A la carte items");
+  await expect(billDialog).toContainText("Sushi Set");
+  await expect(billDialog).toContainText("Add-ons");
+  await expect(billDialog).toContainText("Included Roll");
+  await expect(billDialog).toContainText("Unlimited round 1 · 2 × PHP 1,500.00");
+  await expect(billDialog).toContainText("Subtotal");
+  await expect(billDialog).toContainText("PHP 4,000.00");
+  await expect(billDialog).toContainText("Total due");
+  await expect(billDialog).toContainText("PHP 4,000.00");
 });

@@ -80,17 +80,24 @@ async function openPosWithTableMocks(
   onCombine: (sourceTableId: string, targetTableId: string) => void = () => {},
   includeUnlimitedSession = false
 ) {
-  const mockedTables = tables.map((table) => ({
-    ...table,
-    combined_capacity: table.capacity,
-    combined_table_numbers: [table.table_number],
-    active_session: table.active_session
-      ? {
-          ...table.active_session,
-          unlimited_sessions: includeUnlimitedSession ? [{ status: "active" }] : []
-        }
-      : null
-  }));
+  const mockedTables = tables.map((table) => {
+    const rootId = table.linked_to_table_id ?? table.id;
+    const groupMembers = tables.filter((candidate) => (candidate.linked_to_table_id ?? candidate.id) === rootId);
+    const rootSession = table.linked_to_table_id
+      ? tables.find((candidate) => candidate.id === rootId)?.active_session ?? null
+      : table.active_session;
+    return {
+      ...table,
+      combined_capacity: groupMembers.reduce((total, member) => total + member.capacity, 0),
+      combined_table_numbers: groupMembers.map((member) => member.table_number).sort((left, right) => left - right),
+      active_session: rootSession
+        ? {
+            ...rootSession,
+            unlimited_sessions: includeUnlimitedSession ? [{ status: "active" }] : []
+          }
+        : null
+    };
+  });
   let createdSession: {
     id: string;
     status: string;
@@ -240,19 +247,21 @@ test("walk-in board is a pure status grid and stages free-table choice without s
   await page.getByRole("button", { name: "Proceed" }).click();
 
   const tableBoard = page.getByRole("region", { name: "Table board" });
-  await expect(tableBoard.locator(".pos-table-card")).toHaveCount(16);
+  await expect(tableBoard.locator(".pos-table-card")).toHaveCount(15);
   await expect(tableBoard).toBeVisible();
   await expect(tableBoard.getByRole("region", { name: "Available tables", exact: true })).toBeVisible();
   await expect(tableBoard.getByRole("region", { name: "Occupied tables", exact: true })).toBeVisible();
   await expect(tableBoard.getByRole("region", { name: "Reserved tables", exact: true })).toBeVisible();
   await expect(tableBoard.getByRole("region", { name: "Unavailable tables", exact: true })).toBeVisible();
   await expect(tableBoard.getByRole("button", { name: "Select Table 14, Available" })).toBeVisible();
-  await expect(tableBoard.getByRole("article", { name: "Table 11, Occupied" })).toBeVisible();
-  await expect(tableBoard.getByRole("article", { name: "Table 11, Occupied" })).toContainText("Order ID 01");
-  await expect(tableBoard.getByRole("article", { name: "Table 11, Occupied" })).toContainText("Booked · Milo Booked");
-  await expect(tableBoard.getByRole("article", { name: "Table 11, Occupied" })).toContainText("Mix");
+  const combinedTable = tableBoard.getByRole("article", { name: "Tables 11 + 13, Occupied" });
+  await expect(combinedTable).toBeVisible();
+  await expect(combinedTable).toContainText("8 seats combined");
+  await expect(combinedTable).toContainText("Order ID 01");
+  await expect(combinedTable).toContainText("Booked · Milo Booked");
+  await expect(combinedTable).toContainText("Mix");
   await expect(tableBoard.getByRole("article", { name: "Table 12, Reserved" })).toBeVisible();
-  await expect(tableBoard.getByRole("article", { name: "Table 13, Unavailable" })).toBeVisible();
+  await expect(tableBoard.getByRole("article", { name: "Table 13, Unavailable" })).toHaveCount(0);
   await expect(tableBoard.getByText("Upcoming reservations")).toHaveCount(0);
   await expect(tableBoard.getByText("Active tables")).toHaveCount(0);
   await expect(tableBoard.getByRole("button", { name: "Seat walk-in" })).toHaveCount(0);
@@ -271,7 +280,7 @@ test("all sixteen tables fit in the table board without scrolling", async ({ pag
   await page.getByRole("button", { name: "Proceed" }).click();
 
   const tableBoard = page.getByRole("region", { name: "Table board" });
-  await expect(tableBoard.locator(".pos-table-card")).toHaveCount(16);
+  await expect(tableBoard.locator(".pos-table-card")).toHaveCount(15);
   for (const viewport of [{ width: 1920, height: 1080 }, { width: 800, height: 1024 }]) {
     await page.setViewportSize(viewport);
     const dimensions = await tableBoard.evaluate((board) => ({
@@ -288,7 +297,7 @@ test("all sixteen tables fit in the table board without scrolling", async ({ pag
   }
 });
 
-test("existing-table board only selects occupied tables with a live session", async ({ page }) => {
+test("existing a-la-carte tables open the cart without a session popup", async ({ page }) => {
   await openPosWithTableMocks(page);
   await page.getByRole("button", { name: "Existing table", exact: true }).click();
 
@@ -298,15 +307,14 @@ test("existing-table board only selects occupied tables with a live session", as
   await expect(orderBuilder.getByRole("button", { name: /California Roll/ })).toHaveCount(0);
   await expect(orderBuilder.getByRole("button", { name: "Proceed" })).toHaveCount(0);
   await expect(orderBuilder.getByRole("button", { name: "Checkout" })).toHaveCount(0);
-  await expect(tableBoard.getByRole("button", { name: "Select Table 11, Occupied" })).toBeVisible();
+  await expect(tableBoard.getByRole("button", { name: "Select Tables 11 + 13, Occupied" })).toBeVisible();
   await expect(tableBoard.getByRole("article", { name: "Table 12, Reserved" })).toBeVisible();
-  await tableBoard.getByRole("button", { name: "Select Table 11, Occupied" }).click();
+  await tableBoard.getByRole("button", { name: "Select Tables 11 + 13, Occupied" }).click();
   await expect(orderBuilder.getByRole("button", { name: /California Roll/ })).toBeVisible();
-  await expect(orderBuilder.getByRole("button", { name: "Print order" })).toBeVisible();
-  const sessionButton = orderBuilder.getByRole("button", { name: "Open Table 11 session" });
-  await expect(sessionButton).toBeVisible();
-  await sessionButton.click();
-  await expect(page.getByRole("dialog", { name: "Table 11 session" })).toBeVisible();
+  await expect(orderBuilder.getByRole("button", { name: "Print bill", exact: true })).toBeVisible();
+  await expect(orderBuilder.getByText("Table 11 selected")).toBeVisible();
+  await expect(orderBuilder.getByRole("button", { name: "Open Table 11 session" })).toHaveCount(0);
+  await expect(page.getByRole("dialog", { name: "Table 11 session" })).toHaveCount(0);
   await expect(orderBuilder.getByRole("button", { name: "Checkout" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Open table session tools" })).toHaveCount(0);
 });
@@ -316,7 +324,7 @@ test("clicking an occupied Unlimited table opens and reopens its session popup a
   await page.getByRole("button", { name: "Existing table", exact: true }).click();
 
   const tableBoard = page.getByRole("region", { name: "Table board" });
-  const occupiedTable = tableBoard.getByRole("button", { name: "Select Table 11, Occupied" });
+  const occupiedTable = tableBoard.getByRole("button", { name: "Select Tables 11 + 13, Occupied" });
   await occupiedTable.click();
 
   const sessionDialog = page.getByRole("dialog", { name: "Table 11 session" });
@@ -325,13 +333,13 @@ test("clicking an occupied Unlimited table opens and reopens its session popup a
   await sessionDialog.getByRole("button", { name: "Close dialog" }).click();
   await expect(tableBoard).toBeVisible();
 
-  await tableBoard.getByRole("button", { name: "Select Table 11, Occupied" }).click();
+  await tableBoard.getByRole("button", { name: "Select Tables 11 + 13, Occupied" }).click();
   await expect(sessionDialog.getByRole("button", { name: "Start timer" })).toBeVisible();
 
   await page.reload();
   await page.getByRole("button", { name: "Existing table", exact: true }).click();
   await page.getByRole("region", { name: "Table board" })
-    .getByRole("button", { name: "Select Table 11, Occupied" }).click();
+    .getByRole("button", { name: "Select Tables 11 + 13, Occupied" }).click();
   await expect(page.getByRole("dialog", { name: "Table 11 session" })
     .getByRole("button", { name: "Start timer" })).toBeVisible();
   await expect(page.getByRole("dialog", { name: "Table 11 session" })
@@ -351,7 +359,11 @@ test("dragging one available table onto another combines them as one free group"
 
   await expect.poll(() => combined).toEqual(["table-4", "table-15"]);
   await expect(tableBoard.getByText("Tables 14 + 15").first()).toBeVisible();
-  await expect(tableBoard.getByRole("article", { name: "Table 14, Unavailable" })).toContainText("8 seats combined");
+  const combinedAvailableTable = tableBoard.getByRole("article", { name: "Tables 14 + 15, Available" });
+  await expect(combinedAvailableTable).toContainText("Tables 14 + 15");
+  await expect(combinedAvailableTable).toContainText("8 seats combined");
+  await expect(tableBoard.getByRole("region", { name: "Unavailable tables" })
+    .getByRole("article", { name: "Table 14, Unavailable" })).toHaveCount(0);
 });
 
 test("dragging a free table onto an occupied table shares its active session", async ({ page }) => {
@@ -363,12 +375,21 @@ test("dragging a free table onto an occupied table shares its active session", a
 
   const tableBoard = page.getByRole("region", { name: "Table board" });
   await tableBoard.getByRole("article", { name: "Table 14, Available" })
-    .dragTo(tableBoard.getByRole("button", { name: "Select Table 11, Occupied" }));
+    .dragTo(tableBoard.getByRole("button", { name: "Select Tables 11 + 13, Occupied" }));
 
   await expect.poll(() => combined).toEqual(["table-4", "table-1"]);
-  const combinedTable = tableBoard.getByRole("button", { name: "Select Table 14, Occupied" });
+  const occupiedTables = tableBoard.getByRole("region", { name: "Occupied tables", exact: true });
+  const combinedTable = occupiedTables.getByRole("button", { name: "Select Tables 11 + 13 + 14, Occupied" });
   await expect(combinedTable).toBeVisible();
+  await expect(occupiedTables.locator(".pos-table-card")).toHaveCount(1);
+  await expect(occupiedTables.locator(".pos-table-status-heading > span")).toHaveText("1");
+  await expect(combinedTable).toHaveCSS("grid-column-start", "span 2");
+  await expect(combinedTable).toContainText("Tables 11 + 13 + 14");
+  await expect(combinedTable).toContainText("12 seats combined");
+  await expect(combinedTable).toContainText("Occupied");
   await expect(combinedTable).toContainText("Order ID 01");
+  await expect(combinedTable).toContainText("Booked · Milo Booked");
+  await expect(combinedTable).toContainText("Mix");
   await combinedTable.click();
   const sessionDialog = page.getByRole("dialog", { name: "Table 11 session" });
   await expect(sessionDialog.getByRole("button", { name: "Start timer" })).toBeVisible();

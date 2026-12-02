@@ -1236,7 +1236,19 @@ router.get(
           orderBy: { created_at: "desc" }
         },
         unlimited_sessions: {
-          include: { extensions: { orderBy: { created_at: "asc" } } },
+          include: {
+            extensions: { orderBy: { created_at: "asc" } },
+            rounds: {
+              orderBy: { round_number: "asc" },
+              include: {
+                items: {
+                  include: {
+                    selling_product: { select: { name: true } }
+                  }
+                }
+              }
+            }
+          },
           orderBy: { created_at: "desc" }
         }
       },

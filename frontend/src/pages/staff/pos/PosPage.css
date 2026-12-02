@@ -849,6 +849,10 @@
   padding-bottom: 0;
 }
 
+.pos-table-status-section .pos-table-grid > .is-combined {
+  grid-column: span 2;
+}
+
 @media (max-width: 600px) {
   .pos-table-status-layout {
     grid-template-columns: minmax(0, 1fr);
