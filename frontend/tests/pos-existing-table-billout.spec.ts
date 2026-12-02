@@ -18,6 +18,9 @@ function activeSession(unlimitedSessions: Array<Record<string, unknown>> = []) {
   return {
     id: "session-1",
     status: "active",
+    bill_printed_at: null as string | null,
+    bill_printed_guest_count: null as number | null,
+    bill_printed_senior_pwd_count: null as number | null,
     table_id: "table-4",
     table: { id: "table-4", table_number: 4, capacity: 10 },
     guests: Array.from({ length: 10 }, (_, index) => ({ id: `guest-${index + 1}` })),
@@ -63,6 +66,7 @@ async function printBillAndContinue(
   const content = await popup.locator("body").innerText();
   beforeContinue?.();
   await finishReceiptPrint(page);
+  await expect(page.getByRole("status").filter({ hasText: "Bill printed" })).toBeVisible();
   await expect(page.getByRole("dialog", { name: "Checkout Table 4" })).toBeVisible();
   return content;
 }
@@ -242,6 +246,7 @@ test("existing table order can be committed, previewed with Senior/PWD discount,
   await expect(slip.locator("body")).toContainText("Table total so far");
   await expect(slip.locator("body")).not.toContainText(/address|\bTIN\b|official receipt|\binvoice\b/i);
   await finishReceiptPrint(page);
+  await expect(page.getByRole("status").filter({ hasText: "Order slip printed" })).toBeVisible();
   expect(confirmationCount).toBe(1);
 
   await page.getByRole("button", { name: "Select Table 4, Occupied" }).click();
@@ -282,6 +287,7 @@ test("existing table order can be committed, previewed with Senior/PWD discount,
   await expect(page.locator('iframe[data-receipt-print-frame="true"]')).toHaveCount(0);
   releaseCheckout();
   const receipt = await expectReceiptPrint(page, "Receipt POS-001");
+  await expect(page.getByRole("status").filter({ hasText: "Payment complete, Table 4 is free" })).toBeVisible();
   await expect(receipt.locator("body")).toContainText("POS-001");
   await expect(receipt.locator("body")).toContainText("PAID");
   await expect(receipt.locator("body")).toContainText("Thank you");
@@ -302,6 +308,144 @@ test("existing table order can be committed, previewed with Senior/PWD discount,
     cashReceived: 1000
   });
   await expect(orderBuilder.getByRole("button", { name: "Print Bill" })).toHaveCount(0);
+});
+
+test("printed bill resumes checkout after reselection and a new confirmed order clears the snapshot", async ({ page }) => {
+  const currentSession = activeSession();
+  currentSession.orders = [{
+    status: "committed",
+    order_type: "ala_carte",
+    items: [{ id: "line-existing", name_snapshot: "Sushi Set", quantity: 1, unit_price: 1000, total_price: 1000 }]
+  }];
+  let billPrintBody: Record<string, unknown> | null = null;
+  let confirmationCount = 0;
+
+  await signIn(page);
+  await page.route("**/api/**", async (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname === "/api/products") {
+      await route.fulfill({ json: { products: [product] } });
+      return;
+    }
+    if (url.pathname === "/api/settings/system") {
+      await route.fulfill({ json: { settings: { receipt_paper_size: "58mm" } } });
+      return;
+    }
+    if (url.pathname === "/api/pos/dining/tables") {
+      await route.fulfill({ json: { tables: [{
+        id: "table-4",
+        table_number: 4,
+        capacity: 10,
+        status: "occupied",
+        linked_to_table_id: null,
+        unavailable_reason: null,
+        active_session: {
+          id: "session-1",
+          guests: currentSession.guests,
+          bill_printed_at: currentSession.bill_printed_at,
+          bill_printed_guest_count: currentSession.bill_printed_guest_count,
+          bill_printed_senior_pwd_count: currentSession.bill_printed_senior_pwd_count,
+          orders: currentSession.orders.map((order) => ({
+            order_type: order.order_type ?? "ala_carte",
+            items: order.items.map((item) => ({ unit_price: item.unit_price ?? 1000 }))
+          })),
+          unlimited_sessions: []
+        }
+      }] } });
+      return;
+    }
+    if (url.pathname === "/api/pos/dining/sessions" && route.request().method() === "GET") {
+      await route.fulfill({ json: { sessions: [currentSession] } });
+      return;
+    }
+    if (url.pathname === "/api/pos/dining/sessions/session-1/checkout-preview") {
+      const seniorPwdCount = Number(url.searchParams.get("seniorPwdCount"));
+      await route.fulfill({ json: {
+        session_id: "session-1",
+        table_number: 4,
+        guest_count: Number(url.searchParams.get("guestCount")),
+        a_la_carte_lines: [{ name: "Sushi Set", quantity: 1, unit_price: 1000, total_price: 1000 }],
+        unlimited_order_lines: [],
+        unlimited_lines: [],
+        leftover_lines: [],
+        subtotal: 1000,
+        unlimited_amount: 0,
+        leftover_amount: 0,
+        discount_base_snapshot: 1000,
+        discount_rate_snapshot: 0.2,
+        discounted_guest_count: seniorPwdCount,
+        discount_amount: seniorPwdCount * 20,
+        total: 1000 - seniorPwdCount * 20
+      } });
+      return;
+    }
+    if (url.pathname === "/api/pos/dining/sessions/session-1/bill-printed") {
+      billPrintBody = route.request().postDataJSON() as Record<string, unknown>;
+      currentSession.bill_printed_at = new Date().toISOString();
+      currentSession.bill_printed_guest_count = Number(billPrintBody.guestCount);
+      currentSession.bill_printed_senior_pwd_count = Number(billPrintBody.seniorPwdCount);
+      await route.fulfill({ json: { session: currentSession } });
+      return;
+    }
+    if (url.pathname === "/api/pos/dining/confirm-order") {
+      confirmationCount += 1;
+      currentSession.orders.push({
+        status: "committed",
+        order_type: "ala_carte",
+        items: [{ id: "line-new", name_snapshot: "Sushi Set", quantity: 1, unit_price: 1000, total_price: 1000 }]
+      });
+      currentSession.bill_printed_at = null;
+      currentSession.bill_printed_guest_count = null;
+      currentSession.bill_printed_senior_pwd_count = null;
+      await route.fulfill({
+        status: 201,
+        json: {
+          replayed: false,
+          order: {
+            id: "order-new",
+            dining_session_id: "session-1",
+            order_number: "DO-NEW",
+            table_number_snapshot: 4,
+            created_at: "2026-10-20T12:00:00.000Z",
+            items: [{ id: "line-new", name_snapshot: "Sushi Set", quantity: 1, unit_price: 1000, total_price: 1000 }]
+          }
+        }
+      });
+      return;
+    }
+    await route.fulfill({ json: {} });
+  });
+
+  await page.goto("/staff/pos");
+  await page.getByRole("button", { name: "Existing table", exact: true }).click();
+  await page.getByRole("button", { name: "Select Table 4, Occupied" }).click();
+  const builder = page.getByRole("region", { name: "POS order builder" });
+  await builder.getByRole("button", { name: "Print bill", exact: true }).click();
+  const billOut = page.getByRole("dialog", { name: "Print Bill Table 4" });
+  await printBillAndContinue(page, billOut);
+  expect(billPrintBody).toMatchObject({ guestCount: 10, seniorPwdCount: 0, billTotal: 1000 });
+
+  let checkout = page.getByRole("dialog", { name: "Checkout Table 4" });
+  await expect(checkout.getByRole("button", { name: "Reprint bill" })).toBeVisible();
+  await checkout.getByRole("button", { name: "Close dialog" }).click();
+  await page.getByRole("button", { name: "Existing table", exact: true }).click();
+  await page.getByRole("button", { name: "Select Table 4, Occupied" }).click();
+  checkout = page.getByRole("dialog", { name: "Checkout Table 4" });
+  await expect(checkout.getByRole("button", { name: "Reprint bill" })).toBeVisible();
+  await expect(checkout.getByRole("button", { name: "Print Bill", exact: true })).toHaveCount(0);
+  await checkout.getByRole("button", { name: "Close dialog" }).click();
+
+  await builder.getByRole("button", { name: /Sushi Set Sushi/ }).click();
+  await builder.getByRole("button", { name: "Confirm and print", exact: true }).click();
+  const orderSlip = await expectReceiptPrint(page, "Order DO-NEW");
+  await expect(orderSlip.locator("body")).toContainText("Sushi Set");
+  await finishReceiptPrint(page);
+  await expect(page.getByRole("status").filter({ hasText: "Order slip printed" })).toBeVisible();
+  expect(confirmationCount).toBe(1);
+
+  await page.getByRole("button", { name: "Select Table 4, Occupied" }).click();
+  await expect(page.getByRole("dialog", { name: "Checkout Table 4" })).toHaveCount(0);
+  await expect(builder.getByRole("button", { name: "Print bill", exact: true })).toBeEnabled();
 });
 
 test("bill-out warns when the charged total differs from the printed preview", async ({ page }) => {

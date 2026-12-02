@@ -513,6 +513,9 @@ model DiningTableSession {
   status               String    @default("active")
   opened_at            DateTime  @default(now())
   closed_at            DateTime?
+  bill_printed_at      DateTime?
+  bill_printed_guest_count      Int?
+  bill_printed_senior_pwd_count Int?
   created_at           DateTime  @default(now())
   updated_at           DateTime  @updatedAt
 

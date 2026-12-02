@@ -323,9 +323,20 @@ test("walk-in board is a pure status grid and stages free-table choice without s
   await expect(tableBoard.getByText("Active tables")).toHaveCount(0);
   await expect(tableBoard.getByRole("button", { name: "Seat walk-in" })).toHaveCount(0);
 
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent("katana-toast", {
+    detail: { message: "Dismissible notification", kind: "success" }
+  })));
+  const dismissibleToast = page.getByRole("status").filter({ hasText: "Dismissible notification" });
+  await expect(dismissibleToast).toBeVisible();
+  await dismissibleToast.getByRole("button", { name: "Dismiss notification" }).click();
+  await expect(dismissibleToast).toHaveCount(0);
+
   await tableBoard.getByRole("button", { name: "Select Table 14, Available" }).click();
   await expect(page.getByRole("region", { name: "POS order builder" })).toBeVisible();
-  await expect(page.getByText("Table 14 selected")).toBeVisible();
+  await expect(page.getByTestId("pos-cart-panel").getByText("Table 14 selected")).toBeVisible();
+  const selectionToast = page.getByRole("status").filter({ hasText: "Table 14 selected for dine in" });
+  await expect(selectionToast).toBeVisible();
+  await expect(selectionToast).toHaveCount(0, { timeout: 3000 });
   expect(sessionCreationCount).toBe(0);
 });
 

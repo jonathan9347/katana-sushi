@@ -94,6 +94,9 @@ type PosUnlimitedSession = {
 type PosDiningSession = {
   id: string;
   status: string;
+  bill_printed_at?: string | null;
+  bill_printed_guest_count?: number | null;
+  bill_printed_senior_pwd_count?: number | null;
   table: { table_number: number };
   guests: Array<{ id: string }>;
   orders: Array<{
@@ -125,6 +128,21 @@ type DiningCheckoutPreview = {
   discounted_guest_count: number;
   discount_amount: number;
   total: number;
+};
+
+type BillPrintSnapshot = {
+  guestCount: number;
+  seniorPwdCount: number;
+};
+
+type BillPrintFields = Pick<
+  PosDiningSession,
+  "bill_printed_at" | "bill_printed_guest_count" | "bill_printed_senior_pwd_count"
+>;
+
+type PosTableBillSnapshot = {
+  id: string;
+  active_session: ({ id: string } & BillPrintFields) | null;
 };
 
 type UnlimitedPricingSettings = {
@@ -416,7 +434,7 @@ export default function PosPage() {
     onSuccess: (transaction) => {
       printReceipt(transaction, systemSettings, (error) => {
         console.error("Takeout receipt printing failed", error);
-        toast("Payment completed, but the receipt could not be printed. Check the printer and retry from transaction history.");
+        toast("Payment completed, but the receipt could not be printed. Check the printer and retry from transaction history.", "error");
       });
       setPaymentOpen(false);
       clearCurrentOrderPath();
@@ -427,7 +445,7 @@ export default function PosPage() {
     },
     onError: (error) => {
       console.error("Checkout failed", error);
-      toast(getApiErrorMessage(error, "Unable to complete payment."));
+      toast(getApiErrorMessage(error, "Unable to complete payment."), "error");
     }
   });
 
@@ -443,7 +461,7 @@ export default function PosPage() {
       queryClient.invalidateQueries({ queryKey: ["pos", "dining", "sessions"] });
       toast("Unlimited session started.");
     },
-    onError: (error) => toast(getApiErrorMessage(error, "Unable to start the Unlimited session."))
+    onError: (error) => toast(getApiErrorMessage(error, "Unable to start the Unlimited session."), "error")
   });
 
   const addUnlimitedRoundMutation = useMutation({
@@ -481,7 +499,7 @@ export default function PosPage() {
       queryClient.invalidateQueries({ queryKey: ["pos", "dining", "sessions"] });
       toast(`Round ${round.round_number} is ready. Add its products to the menu.`);
     },
-    onError: (error) => toast(getApiErrorMessage(error, "Unable to add an Unlimited round."))
+    onError: (error) => toast(getApiErrorMessage(error, "Unable to add an Unlimited round."), "error")
   });
 
   const extendUnlimitedSessionMutation = useMutation({
@@ -495,7 +513,7 @@ export default function PosPage() {
       queryClient.invalidateQueries({ queryKey: ["pos", "dining", "sessions"] });
       toast(`Unlimited session extended by ${extension.minutes} minutes at no fee.`);
     },
-    onError: (error) => toast(getApiErrorMessage(error, "Unable to extend the Unlimited session."))
+    onError: (error) => toast(getApiErrorMessage(error, "Unable to extend the Unlimited session."), "error")
   });
 
   const endUnlimitedSessionMutation = useMutation({
@@ -512,7 +530,7 @@ export default function PosPage() {
       queryClient.invalidateQueries({ queryKey: ["pos", "dining", "upcoming-reservations"] });
       toast("Unlimited session ended.");
     },
-    onError: (error) => toast(getApiErrorMessage(error, "Unable to end the Unlimited session."))
+    onError: (error) => toast(getApiErrorMessage(error, "Unable to end the Unlimited session."), "error")
   });
 
   const billOutPreviewQuery = useQuery({
@@ -549,9 +567,10 @@ export default function PosPage() {
       return { ...response.data, billSlipTotal: input.billSlipTotal };
     },
     onSuccess: ({ transaction, billSlipTotal }) => {
+      const tableNumber = activeSession?.table.table_number ?? selectedTable?.number;
       printReceipt(transaction, systemSettings, (error) => {
         console.error("Bill-out receipt printing failed", error);
-        toast("The table bill was completed, but the receipt could not be printed.");
+        toast("The table bill was completed, but the receipt could not be printed.", "error");
       });
       setBillOutOpen(false);
       setBillOutStep("bill");
@@ -564,7 +583,7 @@ export default function PosPage() {
       queryClient.invalidateQueries({ queryKey: ["pos", "dining", "upcoming-reservations"] });
       queryClient.invalidateQueries({ queryKey: ["pos", "transactions"] });
       queryClient.invalidateQueries({ queryKey: ["inventory"] });
-      toast("Table bill completed and table released.");
+      toast(`Payment complete, Table ${tableNumber ?? ""} is free`);
       if (Math.round(Number(transaction.total) * 100) !== Math.round(billSlipTotal * 100)) {
         setBillOutMismatchWarning(
           `Bill slip total ${money(billSlipTotal)} differs from charged total ${money(Number(transaction.total))} on ${shortRef(transaction.transaction_number)}.`
@@ -574,7 +593,45 @@ export default function PosPage() {
       }
     },
     onError: (error) => {
-      toast(getApiErrorMessage(error, "Unable to complete the table bill."));
+      toast(getApiErrorMessage(error, "Unable to complete the table bill."), "error");
+    }
+  });
+
+  const billPrintedMutation = useMutation({
+    mutationFn: async (input: {
+      sessionId: string;
+      guestCount: number;
+      seniorPwdCount: number;
+      billTotal: number;
+    }) => {
+      await api.post(
+        `/api/pos/dining/sessions/${input.sessionId}/bill-printed`,
+        {
+          guestCount: input.guestCount,
+          seniorPwdCount: input.seniorPwdCount,
+          billTotal: input.billTotal
+        }
+      );
+      return {
+        sessionId: input.sessionId,
+        fields: {
+          bill_printed_at: new Date().toISOString(),
+          bill_printed_guest_count: input.guestCount,
+          bill_printed_senior_pwd_count: input.seniorPwdCount
+        } satisfies BillPrintFields
+      };
+    },
+    onSuccess: async ({ sessionId, fields }) => {
+      updateBillPrintSnapshot(sessionId, fields);
+      setBillOutStep("payment");
+      toast("Bill printed");
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["pos", "dining", "sessions"] }),
+        queryClient.invalidateQueries({ queryKey: ["pos", "dining", "tables"] })
+      ]);
+    },
+    onError: (error) => {
+      toast(getApiErrorMessage(error, "Bill printed, but checkout could not be saved. Check the connection and retry."), "error");
     }
   });
 
@@ -616,7 +673,7 @@ export default function PosPage() {
       queryClient.invalidateQueries({ queryKey: ["inventory"] });
     },
     onError: (error) => {
-      toast(getApiErrorMessage(error, "Unable to complete this pickup order."));
+      toast(getApiErrorMessage(error, "Unable to complete this pickup order."), "error");
       queryClient.invalidateQueries({ queryKey: ["pos", "pickup-orders"] });
     }
   });
@@ -658,6 +715,11 @@ export default function PosPage() {
       clearCartFor(cartKey);
       rotateDraftKey(cartKey);
       setSelectedDiningSessionId(order.dining_session_id);
+      updateBillPrintSnapshot(order.dining_session_id, {
+        bill_printed_at: null,
+        bill_printed_guest_count: null,
+        bill_printed_senior_pwd_count: null
+      });
       setPendingUnlimitedRoundId(null);
       setSelectedReservation(null);
       const returnToExistingTableBoard = customerType === "existing_table"
@@ -697,18 +759,19 @@ export default function PosPage() {
           paperSize: systemSettings.receipt_paper_size,
           onError: (error) => {
             console.error("Dine-in order printing failed", error);
-            toast(`Order ${shortRef(order.order_number)} was saved, but printing failed. Please retry the print.`);
-          }
+            toast(`Order ${shortRef(order.order_number)} was saved, but printing failed. Please retry the print.`, "error");
+          },
+          onAfterPrint: () => toast("Order slip printed")
         });
-        if (printStarted) toast("Order confirmed and sent to print.");
+        if (!printStarted) toast("This order is already being printed.", "error");
       } catch (error) {
         console.error("Dine-in order printing failed", error);
-        toast(`Order ${shortRef(order.order_number)} was saved, but printing failed. Please retry the print.`);
+        toast(`Order ${shortRef(order.order_number)} was saved, but printing failed. Please retry the print.`, "error");
       }
       if (returnToExistingTableBoard) beginExistingTable();
     },
     onError: (error) => {
-      toast(getApiErrorMessage(error, "Unable to confirm this dine-in order."));
+      toast(getApiErrorMessage(error, "Unable to confirm this dine-in order."), "error");
     }
   });
 
@@ -777,37 +840,46 @@ export default function PosPage() {
     }
   }
 
-  function handlePrintBillSlip() {
+  function handlePrintBillSlip(reprint = false) {
     const preview = billOutPreviewQuery.data;
-    if (!activeSession || !preview || billOutPreviewQuery.isFetching || billOutMutation.isPending) return;
+    if (!activeSession || !preview || billOutPreviewQuery.isFetching || billOutMutation.isPending || billPrintedMutation.isPending) return;
 
     try {
       const started = printBillSlip(preview, systemSettings.receipt_paper_size, () => {
-        setBillOutStep("payment");
+        if (reprint) {
+          toast("Bill printed");
+          return;
+        }
+        billPrintedMutation.mutate({
+          sessionId: activeSession.id,
+          guestCount: Number(billOutGuestCount),
+          seniorPwdCount: Number(billOutSeniorPwdCount),
+          billTotal: preview.total
+        });
       }, (error) => {
         console.error("Bill slip printing failed", error);
-        toast("The bill slip could not be printed. Checkout has not started.");
+        toast("The bill slip could not be printed. Checkout has not started.", "error");
       });
-      if (!started) toast("This bill is already being printed.");
+      if (!started) toast("This bill is already being printed.", "error");
     } catch (error) {
       console.error("Bill slip printing failed", error);
-      toast("The bill slip could not be printed. Checkout has not started.");
+      toast("The bill slip could not be printed. Checkout has not started.", "error");
     }
   }
 
-  function openBillOutDialog() {
-    if (!activeSession) return;
-    setBillOutGuestCount(String(Math.max(
-      activeSession.guests.length,
+  function openBillOutDialog(snapshot?: BillPrintSnapshot) {
+    if (!activeSession && !snapshot) return;
+    setBillOutGuestCount(String(snapshot?.guestCount ?? Math.max(
+      activeSession?.guests.length ?? 0,
       activeUnlimitedSession?.pax_count ?? 0,
       latestCompletedUnlimitedSession?.pax_count ?? 0,
       headcount,
       1
     )));
-    setBillOutStep("bill");
-    setBillOutSeniorPwdCount("0");
+    setBillOutStep(snapshot ? "payment" : "bill");
+    setBillOutSeniorPwdCount(String(snapshot?.seniorPwdCount ?? 0));
     setBillOutCashReceived("");
-    setBillOutApplyDiscount(false);
+    setBillOutApplyDiscount((snapshot?.seniorPwdCount ?? 0) > 0);
     setTableSessionOpen(false);
     setReturnToTableBoardAfterSessionClose(false);
     setBillOutOpen(true);
@@ -833,6 +905,17 @@ export default function PosPage() {
       basePaxCount: activeUnlimitedSession?.pax_count ?? headcount,
       additionalGuests: additionalGuestCount
     });
+  }
+
+  function updateBillPrintSnapshot(sessionId: string, fields: BillPrintFields) {
+    queryClient.setQueryData<PosDiningSession[]>(["pos", "dining", "sessions"], (sessions) =>
+      sessions?.map((session) => session.id === sessionId ? { ...session, ...fields } : session)
+    );
+    queryClient.setQueryData<PosTableBillSnapshot[]>(["pos", "dining", "tables"], (tables) =>
+      tables?.map((table) => table.active_session?.id === sessionId
+        ? { ...table, active_session: { ...table.active_session, ...fields } }
+        : table)
+    );
   }
 
   function handleBillOutConfirm() {
@@ -1005,6 +1088,9 @@ export default function PosPage() {
     tableNumber: number;
     sessionId: string | null;
     hasUnlimitedSession: boolean;
+    billPrintedAt: string | null;
+    billPrintedGuestCount: number | null;
+    billPrintedSeniorPwdCount: number | null;
   }) {
     if (selection.sessionId !== selectedDiningSessionId) {
       setPendingUnlimitedRoundId(null);
@@ -1017,12 +1103,35 @@ export default function PosPage() {
     });
     setSelectedDiningSessionId(selection.sessionId ?? "");
     setSelectedReservation(null);
+    if (tableBoardPurpose === "walk_in" && !selection.sessionId) {
+      toast(`Table ${selection.tableNumber} selected for dine in`);
+    }
+    const hasDraftItems = carts.dine_in_ala_carte.length > 0 || carts.dine_in_unlimited.length > 0;
+    const savedBill = Boolean(
+      selection.sessionId
+      && selection.billPrintedAt
+      && selection.billPrintedGuestCount !== null
+      && selection.billPrintedGuestCount !== undefined
+      && selection.billPrintedSeniorPwdCount !== null
+      && selection.billPrintedSeniorPwdCount !== undefined
+      && !hasDraftItems
+    );
+    const savedBillSnapshot = selection.billPrintedGuestCount !== null
+      && selection.billPrintedGuestCount !== undefined
+      && selection.billPrintedSeniorPwdCount !== null
+      && selection.billPrintedSeniorPwdCount !== undefined
+      ? {
+          guestCount: selection.billPrintedGuestCount,
+          seniorPwdCount: selection.billPrintedSeniorPwdCount
+        }
+      : undefined;
     const openUnlimitedSession = tableBoardPurpose === "existing_table"
       && Boolean(selection.sessionId)
       && selection.hasUnlimitedSession;
-    setTableSessionOpen(openUnlimitedSession);
-    setReturnToTableBoardAfterSessionClose(openUnlimitedSession);
+    setTableSessionOpen(openUnlimitedSession && !savedBill);
+    setReturnToTableBoardAfterSessionClose(openUnlimitedSession && !savedBill);
     setSelectionView("menu");
+    if (savedBill && savedBillSnapshot) openBillOutDialog(savedBillSnapshot);
   }
 
   function selectReservation(reservation: { id: string; customer_name: string; time: string; party_size: number; table_numbers: number[] }) {
@@ -1448,7 +1557,7 @@ export default function PosPage() {
                     || carts.dine_in_ala_carte.length > 0
                     || carts.dine_in_unlimited.length > 0
                   }
-                  onClick={openBillOutDialog}
+                  onClick={() => openBillOutDialog()}
                 >
                   Print Bill
                 </Button>
@@ -1493,7 +1602,7 @@ export default function PosPage() {
                       || carts.dine_in_ala_carte.length > 0
                       || carts.dine_in_unlimited.length > 0
                     }
-                    onClick={openBillOutDialog}
+                    onClick={() => openBillOutDialog()}
                   >
                     Print Bill
                   </Button>
@@ -1756,20 +1865,32 @@ export default function PosPage() {
             </>
           )}
           {billOutStep === "payment" && (
-            <p className="text-sm text-slate-600">The unpaid bill has been printed. Complete payment to print the paid receipt.</p>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <p className="text-sm text-slate-600">The unpaid bill has been printed. Complete payment to print the paid receipt.</p>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={!billOutPreviewQuery.data || billOutPreviewQuery.isFetching || billOutMutation.isPending}
+                onClick={() => handlePrintBillSlip(true)}
+              >
+                Reprint bill
+              </Button>
+            </div>
           )}
           <Button
             className="pos-primary-action"
             disabled={billOutStep === "bill"
-              ? !billOutPreviewQuery.data || billOutPreviewQuery.isFetching
+              ? !billOutPreviewQuery.data || billOutPreviewQuery.isFetching || billPrintedMutation.isPending
               : billOutMutation.isPending
                 || !billOutPreviewQuery.data
                 || (billOutPaymentMethod === "cash"
                   && Number(billOutCashReceived) < (billOutPreviewQuery.data?.total ?? Number.POSITIVE_INFINITY))}
-            onClick={billOutStep === "bill" ? handlePrintBillSlip : handleBillOutConfirm}
+            onClick={billOutStep === "bill" ? () => handlePrintBillSlip() : handleBillOutConfirm}
           >
             {billOutStep === "bill"
-              ? "Print Bill"
+              ? billPrintedMutation.isPending
+                ? "Saving bill..."
+                : "Print Bill"
               : billOutMutation.isPending
                 ? <><LoaderCircle className="pos-action-spinner mr-2 inline h-4 w-4" aria-hidden="true" />Completing payment...</>
                 : "Complete Payment"}

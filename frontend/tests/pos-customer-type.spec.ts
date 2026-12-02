@@ -121,7 +121,7 @@ test("inline order paths open table, reservation, and pickup selection views", a
   await expect(page.getByRole("button", { name: "Seat walk-in" })).toHaveCount(0);
   await page.getByRole("button", { name: "Select Table 12, Available" }).click();
   await expect(page.getByRole("region", { name: "POS order builder" })).toBeVisible();
-  await expect(page.getByText("Table 12 selected")).toBeVisible();
+  await expect(page.getByTestId("pos-cart-panel").getByText("Table 12 selected")).toBeVisible();
   await expect(page.getByRole("button", { name: "Confirm & Print" })).toBeVisible();
   expect(sessionCreationCount).toBe(0);
 

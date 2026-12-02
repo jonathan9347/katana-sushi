@@ -109,6 +109,9 @@ type DiningTable = {
   active_session: {
     id: string;
     display_order_id?: string;
+    bill_printed_at?: string | null;
+    bill_printed_guest_count?: number | null;
+    bill_printed_senior_pwd_count?: number | null;
     guests: Array<{ id: string }>;
     orders?: Array<{ order_type: string; items: Array<{ unit_price: number }> }>;
     unlimited_sessions?: Array<{ status: string }>;
@@ -198,6 +201,9 @@ type Props = {
     tableNumber: number;
     sessionId: string | null;
     hasUnlimitedSession: boolean;
+    billPrintedAt: string | null;
+    billPrintedGuestCount: number | null;
+    billPrintedSeniorPwdCount: number | null;
   }) => void;
   onReservationTableSelectionChange?: (selection: Array<{ tableId: string; tableNumber: number; capacity: number }>) => void;
   onReservationSelected?: (reservation: UpcomingReservation) => void;
@@ -272,6 +278,7 @@ export function printDiningOrderSlip(
     paperSize?: string;
     orderType?: string;
     onError?: (error: unknown) => void;
+    onAfterPrint?: () => void;
   } = {}
 ) {
   const profile = getPrintProfile(options.paperSize);
@@ -286,7 +293,8 @@ export function printDiningOrderSlip(
       profile
     }),
     paperSize: options.paperSize,
-    onError: options.onError
+    onError: options.onError,
+    onAfterPrint: options.onAfterPrint
   });
 }
 
@@ -621,6 +629,8 @@ export default function DiningService({
       }
       if (action.url.endsWith("/checkout")) {
         if (result.transaction) setCompletedTransaction(result.transaction);
+        const tableNumber = session?.table.table_number ?? result.transaction?.table_number_snapshot;
+        toast(`Payment complete, Table ${tableNumber ?? ""} is free`);
         setSelectedSessionId("");
         resetDraftForSessionChange();
         setShowCheckout(false);
@@ -641,10 +651,10 @@ export default function DiningService({
     onError: (error, action) => {
       if (action.url.endsWith("/seat") && errorCode(error) === "RESERVATION_TABLE_UNAVAILABLE") {
         setTemporaryTableReservationId(action.url.split("/")[5] ?? null);
-        toast("An assigned table is busy or unavailable. Add a temporary table for this reservation.");
+        toast("An assigned table is busy or unavailable. Add a temporary table for this reservation.", "error");
         return;
       }
-      toast(errorMessage(error));
+      toast(errorMessage(error), "error");
     }
   });
   const checkoutPreviewQuery = useQuery({
@@ -698,11 +708,14 @@ export default function DiningService({
         onError: (error) => {
           console.error("Dine-in order printing failed", error);
           setPrintError("The order was saved, but printing failed. Use Reprint to try again.");
-          toast("The order was saved, but printing failed. Use Reprint to try again.");
-        }
+          toast("The order was saved, but printing failed. Use Reprint to try again.", "error");
+        },
+        onAfterPrint: () => toast("Order slip printed")
       });
-      if (printed) toast("Order confirmed and sent to print.");
-      else setPrintError("This order is already being printed. Use Reprint after it finishes.");
+      if (!printed) {
+        setPrintError("This order is already being printed. Use Reprint after it finishes.");
+        toast("This order is already being printed. Use Reprint after it finishes.", "error");
+      }
       await refreshQueries();
     },
     onError: async (error) => {
@@ -711,7 +724,7 @@ export default function DiningService({
         setOrderReview(null);
         await queryClient.invalidateQueries({ queryKey: ["products"], exact: true });
       }
-      toast(errorMessage(error));
+      toast(errorMessage(error), "error");
     }
   });
   const currentOrderMutation = useMutation({
@@ -722,7 +735,7 @@ export default function DiningService({
       if (input.status === "released") toast("Ticket released; ingredient stock was deducted.");
       if (input.status === "cancelled") toast("Reserved ingredients were released.");
     },
-    onError: (error) => toast(errorMessage(error))
+    onError: (error) => toast(errorMessage(error), "error")
   });
 
   const currentOrders = kitchenQuery.data ?? [];
@@ -1151,7 +1164,10 @@ export default function DiningService({
                                 sessionId: table.active_session?.id ?? null,
                                 hasUnlimitedSession: Boolean(table.active_session?.unlimited_sessions?.some(
                                   (unlimitedSession) => ["active", "completed"].includes(unlimitedSession.status)
-                                ))
+                                )),
+                                billPrintedAt: table.active_session?.bill_printed_at ?? null,
+                                billPrintedGuestCount: table.active_session?.bill_printed_guest_count ?? null,
+                                billPrintedSeniorPwdCount: table.active_session?.bill_printed_senior_pwd_count ?? null
                               });
                             }}
                           >

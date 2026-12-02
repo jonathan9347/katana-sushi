@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { AlertCircle, Check, KeyRound } from "lucide-react";
+import { AlertCircle, Check, KeyRound, X } from "lucide-react";
 import type { ToastKind } from "../../hooks/useToast";
 import "./ToastViewport.css";
 
@@ -21,7 +21,10 @@ export function ToastViewport() {
       if (timer.current !== null) window.clearTimeout(timer.current);
       const id = ++nextId.current;
       setToast({ id, ...message });
-      timer.current = window.setTimeout(() => setToast(null), 3000);
+      timer.current = window.setTimeout(() => {
+        timer.current = null;
+        setToast(null);
+      }, 2000);
     }
 
     window.addEventListener("katana-toast", onToast);
@@ -37,11 +40,24 @@ export function ToastViewport() {
     : /password|reset/i.test(toast.message)
       ? KeyRound
       : Check;
+  const dismiss = () => {
+    if (timer.current !== null) window.clearTimeout(timer.current);
+    timer.current = null;
+    setToast(null);
+  };
 
   return (
-    <div key={toast.id} className={`ui-toast${toast.kind === "error" ? " is-error" : ""}`} role="status" aria-live="polite">
+    <div
+      key={toast.id}
+      className={`ui-toast${toast.kind === "error" ? " is-error" : ""}`}
+      role={toast.kind === "error" ? "alert" : "status"}
+      aria-live={toast.kind === "error" ? "assertive" : "polite"}
+    >
       <Icon aria-hidden="true" size={18} />
       <span>{toast.message}</span>
+      <button type="button" className="ui-toast-dismiss" aria-label="Dismiss notification" onClick={dismiss}>
+        <X aria-hidden="true" size={16} />
+      </button>
     </div>
   );
 }

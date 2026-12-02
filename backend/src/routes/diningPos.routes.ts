@@ -53,6 +53,10 @@ function refineCheckoutHeadcount(
   }
 }
 const checkoutHeadcountSchema = z.object(checkoutHeadcountFields).superRefine(refineCheckoutHeadcount);
+const billPrintedBodySchema = z.object({
+  ...checkoutHeadcountFields,
+  billTotal: z.coerce.number().finite().nonnegative()
+}).superRefine(refineCheckoutHeadcount);
 const checkoutBodySchema = z.object({
   ...checkoutHeadcountFields,
   paymentMethod: z.enum(["cash", "gcash", "bank_transfer"]),
@@ -609,6 +613,14 @@ async function commitDineInOrder(
       action: "Used"
     });
   }
+  await tx.diningTableSession.update({
+    where: { id: sessionId },
+    data: {
+      bill_printed_at: null,
+      bill_printed_guest_count: null,
+      bill_printed_senior_pwd_count: null
+    }
+  });
   return { order: created, replayed: false };
 }
 
@@ -2527,6 +2539,37 @@ router.get(
       discount_amount: totals.discountAmount,
       total: totals.total
     });
+  })
+);
+
+router.post(
+  "/api/pos/dining/sessions/:id/bill-printed",
+  roleGuard(["admin", "cashier"]),
+  asyncRoute(async (req, res) => {
+    const body = billPrintedBodySchema.parse(req.body);
+    const sessionId = z.string().min(1).parse(req.params.id);
+    const session = await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw<Array<{ id: string }>>`
+        SELECT id FROM dining_table_sessions WHERE id = ${sessionId} FOR UPDATE
+      `;
+      const current = await getDiningSession(tx, sessionId);
+      if (!current || current.status !== "active") {
+        throw new InventoryError("Active dining session not found.", "SESSION_NOT_FOUND", 404);
+      }
+      const totals = await buildCheckout(current, body);
+      if (Math.round(totals.total * 100) !== Math.round(body.billTotal * 100)) {
+        throw new InventoryError("The bill changed while it was printing. Refresh and print the bill again.", "BILL_CHANGED", 409);
+      }
+      return tx.diningTableSession.update({
+        where: { id: sessionId },
+        data: {
+          bill_printed_at: new Date(),
+          bill_printed_guest_count: body.guestCount,
+          bill_printed_senior_pwd_count: body.seniorPwdCount
+        }
+      });
+    });
+    return res.json({ session });
   })
 );
 

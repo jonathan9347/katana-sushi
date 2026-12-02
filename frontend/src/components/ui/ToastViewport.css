@@ -23,6 +23,24 @@
   animation: ui-toast-in 180ms ease-out both;
 }
 
+.ui-toast-dismiss {
+  display: grid;
+  width: 28px;
+  height: 28px;
+  flex: none;
+  place-items: center;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.ui-toast-dismiss:hover,
+.ui-toast-dismiss:focus-visible {
+  background: rgba(255, 255, 255, .16);
+}
+
 .ui-toast > svg {
   flex: none;
   color: #f0b9bb;
