@@ -92,19 +92,25 @@ test("takeout checkout creates one immediate sale and receipt without entering d
   const cart = page.getByTestId("pos-cart-panel");
   await expect(cart.locator(".pos-cart-line-name")).toHaveText("California Roll");
   await expect(cart.locator(".pos-quantity-stepper")).toContainText("2");
+  await page.setViewportSize({ width: 800, height: 600 });
   await page.getByRole("button", { name: "Checkout" }).click();
 
   const payment = page.getByRole("dialog", { name: "Payment" });
   await expect(payment).toContainText("PHP 200.00");
   await expect(payment.getByRole("button", { name: "Close dialog" })).toBeFocused();
   await payment.getByRole("button", { name: "Cash", exact: true }).click();
-  await payment.getByLabel("Enter Amount Received").fill("200");
-  await expect(payment.getByLabel("Enter Amount Received")).toHaveValue("200");
+  const cashInput = payment.getByLabel("Enter Amount Received");
+  await cashInput.press("Enter");
+  await expect(cashInput).not.toBeFocused();
+  await expect(cashInput).toBeInViewport();
+  await expect(payment.getByRole("button", { name: "Complete payment" })).toBeInViewport();
+  await cashInput.fill("200");
+  await expect(cashInput).toHaveValue("200");
   await expect(payment.getByText("Change: PHP 0.00")).toBeVisible();
-  await payment.getByLabel("Enter Amount Received").fill("250");
+  await cashInput.fill("250");
   await expect(payment.getByText("Change: PHP 50.00")).toBeVisible();
 
-  await payment.getByLabel("Enter Amount Received").press("Enter");
+  await cashInput.press("Enter");
   const receipt = await expectReceiptPrint(page, "Receipt POS-TAKEOUT-001");
   const receiptLogo = receipt.locator("img.receipt-logo");
   await expect(receiptLogo).toHaveAttribute("src", /^data:image\/png;base64,/);

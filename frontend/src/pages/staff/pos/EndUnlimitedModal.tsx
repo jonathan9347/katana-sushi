@@ -1,6 +1,7 @@
 import { FormEvent, useMemo, useState } from "react";
 import { Button } from "../../../components/ui/button";
 import { Dialog } from "../../../components/ui/dialog";
+import { blurPosInputOnEnter } from "./posInputKeyboard";
 
 type OrderedProduct = {
   productId: string;
@@ -53,11 +54,14 @@ export default function EndUnlimitedModal({ chargePercent, open, orderedProducts
                 <span>{product.name}</span>
                 <input
                   className="h-10 w-24 rounded-md border border-slate-300 px-2"
+                  inputMode="numeric"
                   max={product.quantity}
                   min="0"
                   type="number"
+                  enterKeyHint="done"
                   value={leftovers[product.productId] ?? "0"}
                   onChange={(event) => setLeftovers((current) => ({ ...current, [product.productId]: event.target.value }))}
+                  onKeyDown={blurPosInputOnEnter}
                 />
               </label>
             ))}

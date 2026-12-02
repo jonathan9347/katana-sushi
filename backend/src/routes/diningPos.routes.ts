@@ -10,6 +10,7 @@ import {
   assertCanChangeTableAvailability,
   assertCanEditTableSeats,
   assertCanLinkUnavailableTable,
+  assertCanUncombineTable,
   getNextTableNumber,
   type ManagedTableState
 } from "../services/tableManagement.service";
@@ -286,7 +287,7 @@ async function getActiveTableCombination(tx: Prisma.TransactionClient, tableId: 
       table_combination: {
         include: {
           members: {
-            include: { table: { select: { capacity: true } } }
+            include: { table: { select: { id: true, capacity: true } } }
           }
         }
       }
@@ -295,6 +296,7 @@ async function getActiveTableCombination(tx: Prisma.TransactionClient, tableId: 
   if (!membership) return null;
   return {
     id: membership.table_combination_id,
+    table_ids: membership.table_combination.members.map((member) => member.table_id),
     capacity: membership.table_combination.members.reduce(
       (total, member) => total + member.table.capacity,
       0
@@ -313,6 +315,31 @@ function getManagedTableState(table: NonNullable<Awaited<ReturnType<typeof getMa
     has_linked_tables: table.linked_tables.length > 0,
     has_seated_customer: (activeSession?.guests.length ?? 0) > 0
   };
+}
+
+async function hasReservationHold(
+  tx: Prisma.TransactionClient,
+  tableIds: string[],
+  combinationId?: string
+) {
+  const activeAssignment = await tx.reservationTableAssignment.findFirst({
+    where: {
+      status: "assigned",
+      reservation: { status: { in: ["confirmed", "approved"] } },
+      OR: combinationId
+        ? [{ table_id: { in: tableIds } }, { table_combination_id: combinationId }]
+        : [{ table_id: { in: tableIds } }]
+    },
+    select: { id: true }
+  });
+  if (activeAssignment) return true;
+  return Boolean(await tx.reservation.findFirst({
+    where: {
+      assigned_table_id: { in: tableIds },
+      status: { in: ["confirmed", "approved"] }
+    },
+    select: { id: true }
+  }));
 }
 
 async function findInventoryNeeds(
@@ -1197,7 +1224,11 @@ router.patch(
       if (body.linkToTableId) {
         const target = await getManagedTable(tx, body.linkToTableId);
         if (!target) throw new InventoryError("Link target table not found.", "TABLE_NOT_FOUND", 404);
-        assertCanLinkUnavailableTable(currentState, getManagedTableState(target));
+        const reservationHold = await hasReservationHold(tx, [current.id]);
+        assertCanLinkUnavailableTable({
+          ...currentState,
+          has_reservation_hold: reservationHold
+        }, getManagedTableState(target));
         return tx.table.update({
           where: { id: current.id },
           data: {
@@ -1208,7 +1239,38 @@ router.patch(
         });
       }
 
-      assertCanChangeTableAvailability(currentState, body.status);
+      const combination = await getActiveTableCombination(tx, current.id);
+      const linkedMembers = await tx.table.findMany({
+        where: { linked_to_table_id: current.id, is_archived: false },
+        select: { id: true }
+      });
+      const tableIds = Array.from(new Set([
+        current.id,
+        ...(combination?.table_ids ?? []),
+        ...linkedMembers.map((member) => member.id)
+      ]));
+      const activeSession = await tx.diningTableSession.findFirst({
+        where: { table_id: { in: tableIds }, status: "active" },
+        select: { id: true }
+      });
+      const reservationHold = await hasReservationHold(tx, tableIds, combination?.id);
+      assertCanChangeTableAvailability({
+        ...currentState,
+        has_active_session: currentState.has_active_session || Boolean(activeSession),
+        has_reservation_hold: reservationHold
+      }, body.status);
+
+      if (combination || linkedMembers.length > 0) {
+        await tx.table.updateMany({
+          where: { id: { in: tableIds }, is_archived: false },
+          data: {
+            status: body.status,
+            unavailable_reason: body.status === "unavailable" ? body.reason ?? null : null
+          }
+        });
+        return tx.table.findUniqueOrThrow({ where: { id: current.id } });
+      }
+
       return tx.table.update({
         where: { id: current.id },
         data: {
@@ -1219,6 +1281,58 @@ router.patch(
       });
     });
     return res.json({ table });
+  })
+);
+
+router.post(
+  "/api/pos/dining/tables/:id/uncombine",
+  roleGuard(["admin", "cashier"]),
+  asyncRoute(async (req, res) => {
+    const tableId = z.string().min(1).parse(req.params.id);
+    const result = await prisma.$transaction(async (tx) => {
+      await lockTablesInStableOrder(tx);
+      const current = await getManagedTable(tx, tableId);
+      if (!current) throw new InventoryError("Table not found.", "TABLE_NOT_FOUND", 404);
+      const combination = await getActiveTableCombination(tx, current.id);
+      if (!combination) {
+        throw new InventoryError("This table is not part of an active combined group.", "TABLE_GROUP_NOT_FOUND", 409);
+      }
+
+      const tableIds = Array.from(new Set([current.id, ...combination.table_ids]));
+      const activeSession = await tx.diningTableSession.findFirst({
+        where: { table_id: { in: tableIds }, status: "active" },
+        select: { id: true }
+      });
+      const reservationHold = await hasReservationHold(tx, tableIds, combination.id);
+      const activeOrder = await tx.diningOrder.findFirst({
+        where: {
+          dining_session: { table_id: { in: tableIds } },
+          status: { not: "cancelled" }
+        },
+        select: { id: true }
+      });
+      assertCanUncombineTable({
+        ...getManagedTableState(current),
+        has_active_session: Boolean(activeSession),
+        has_reservation_hold: reservationHold,
+        has_active_order: Boolean(activeOrder)
+      });
+
+      await tx.tableCombination.update({
+        where: { id: combination.id },
+        data: { status: "completed" }
+      });
+      await tx.table.updateMany({
+        where: { id: { in: tableIds }, is_archived: false },
+        data: {
+          status: "available",
+          linked_to_table_id: null,
+          unavailable_reason: null
+        }
+      });
+      return { table_ids: tableIds };
+    });
+    return res.json(result);
   })
 );
 

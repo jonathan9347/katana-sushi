@@ -7,6 +7,7 @@ import { resolveImageUrl } from "../../../lib/api";
 import { formatManilaDateTime } from "../../../lib/dateTime";
 import { shortRef } from "../../../lib/display";
 import type { CartItem, PosCartKey, PosProduct } from "./store";
+import { blurPosInputOnEnter } from "./posInputKeyboard";
 import "./PosPage.css";
 
 type CustomerType = "new_customer" | "existing_table" | "pickup_customer";
@@ -307,9 +308,12 @@ export default function PosOrderBuilder({
                   <input
                     type="search"
                     aria-label="Search menu products"
+                    inputMode="search"
+                    enterKeyHint="search"
                     placeholder="Search menu..."
                     value={menuSearch}
                     onChange={(event) => setMenuSearch(event.target.value)}
+                    onKeyDown={blurPosInputOnEnter}
                     className="h-11 w-full rounded-md border border-slate-300 bg-white pl-9 pr-3 text-sm text-slate-900 outline-none placeholder:text-slate-400 focus:border-red-700 focus:ring-2 focus:ring-red-100"
                   />
                 </label>
@@ -484,9 +488,12 @@ export default function PosOrderBuilder({
                 <UserRound aria-hidden="true" />
                 <input
                   aria-label="Customer name"
+                  inputMode="text"
+                  enterKeyHint="done"
                   placeholder="Customer name (optional)"
                   value={customerName}
                   onChange={(event) => onCustomerNameChange(event.target.value)}
+                  onKeyDown={blurPosInputOnEnter}
                 />
               </label>
             )}

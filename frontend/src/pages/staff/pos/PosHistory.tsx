@@ -12,6 +12,7 @@ import { useToast } from "../../../hooks/useToast";
 import { formatManilaDateTime, todayManilaDateKey } from "../../../lib/dateTime";
 import { humanizeEnum, shortRef } from "../../../lib/display";
 import PosHeader from "./PosHeader";
+import { blurPosInputOnEnter } from "./posInputKeyboard";
 
 type PosSummary = {
   totalSales: number;
@@ -205,8 +206,8 @@ export default function PosHistory() {
                   </p>
                 )}
                 <div className="grid gap-3 md:grid-cols-6">
-              <input aria-label="From date" className="h-10 rounded-md border border-slate-300 px-3 text-sm" type="date" value={from} onChange={(event) => { setFrom(event.target.value); setPage(1); }} />
-              <input aria-label="To date" className="h-10 rounded-md border border-slate-300 px-3 text-sm" type="date" value={to} onChange={(event) => { setTo(event.target.value); setPage(1); }} />
+              <input aria-label="From date" className="h-10 rounded-md border border-slate-300 px-3 text-sm" type="date" enterKeyHint="done" onKeyDown={blurPosInputOnEnter} value={from} onChange={(event) => { setFrom(event.target.value); setPage(1); }} />
+              <input aria-label="To date" className="h-10 rounded-md border border-slate-300 px-3 text-sm" type="date" enterKeyHint="done" onKeyDown={blurPosInputOnEnter} value={to} onChange={(event) => { setTo(event.target.value); setPage(1); }} />
               <Select value={paymentMethod} onChange={(event) => { setPaymentMethod(event.target.value); setPage(1); }}>
                 <option value="">All payments</option>
                 <option value="cash">Cash</option>
@@ -237,10 +238,14 @@ export default function PosHistory() {
               </Select>
 
               <input
+                type="search"
                 className="h-10 rounded-md border border-slate-300 px-3 text-sm"
+                inputMode="search"
+                enterKeyHint="search"
                 placeholder="Search # or customer"
                 value={search}
                 onChange={(event) => { setSearch(event.target.value); setPage(1); }}
+                onKeyDown={blurPosInputOnEnter}
               />
                 </div>
               <p className="mt-3 text-xs text-slate-500">Leave the date filters empty to show all transaction history.</p>

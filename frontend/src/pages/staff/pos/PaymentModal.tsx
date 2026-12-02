@@ -1,9 +1,10 @@
-import { FormEvent, useEffect, useMemo, useState } from "react";
+import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { Banknote, Landmark, Smartphone } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { Button } from "../../../components/ui/button";
 import { Dialog } from "../../../components/ui/dialog";
 import { api } from "../../../lib/api";
+import { blurPosInputOnEnter } from "./posInputKeyboard";
 
 type PaymentMethod = "cash" | "gcash" | "bank_transfer";
 
@@ -41,6 +42,8 @@ export default function PaymentModal({ open, total, tableName = null, pending, p
   const [applyDiscount, setApplyDiscount] = useState(false);
   const [guestCount, setGuestCount] = useState("1");
   const [seniorPwdCount, setSeniorPwdCount] = useState("0");
+  const cashReceivedInputRef = useRef<HTMLInputElement>(null);
+  const paymentActionsRef = useRef<HTMLDivElement>(null);
   const previewQuery = useQuery({
     queryKey: [
       "pos",
@@ -99,6 +102,13 @@ export default function PaymentModal({ open, total, tableName = null, pending, p
     });
   }
 
+  function scrollPaymentControlsIntoView() {
+    window.setTimeout(() => {
+      cashReceivedInputRef.current?.scrollIntoView({ block: "nearest" });
+      paymentActionsRef.current?.scrollIntoView({ block: "nearest" });
+    }, 300);
+  }
+
   return (
     <Dialog open={open} title={tableName ? `Checkout Table ${tableName}` : "Payment"} panelClassName="pos-payment-dialog max-w-[520px]" overlayClassName="pos-payment-backdrop" onClose={onClose}>
       <form className="grid gap-5" onSubmit={submit}>
@@ -148,20 +158,24 @@ export default function PaymentModal({ open, total, tableName = null, pending, p
             <label className="grid gap-1 text-sm font-medium text-slate-700">
               <span>Enter Amount Received</span>
               <input
+                ref={cashReceivedInputRef}
                 autoFocus
                 className="h-12 rounded-md border border-slate-300 px-3 text-lg outline-none focus:border-red-700 focus:ring-2 focus:ring-red-100"
+                inputMode="decimal"
                 min={amountDue}
                 step="0.01"
                 type="number"
+                enterKeyHint="done"
                 value={cashReceived}
                 onChange={(event) => setCashReceived(event.target.value)}
+                onKeyDown={(event) => blurPosInputOnEnter(event, scrollPaymentControlsIntoView)}
               />
             </label>
             <p className="text-lg font-semibold text-slate-950">Change: PHP {changeDue.toFixed(2)}</p>
           </section>
         )}
 
-        <div className="flex justify-end gap-3">
+        <div ref={paymentActionsRef} className="flex justify-end gap-3">
           <Button className="min-h-11" type="button" variant="outline" onClick={onClose}>
             Cancel
           </Button>
@@ -208,12 +222,15 @@ export function SeniorPwdDiscountFields({
         <input
           aria-label={guestCountAriaLabel}
           className="h-10 rounded-md border border-slate-300 px-3"
+          inputMode="numeric"
           type="number"
+          enterKeyHint="done"
           min={1}
           max={1000}
           step={1}
           value={guestCount}
           onChange={(event) => onGuestCountChange(event.target.value)}
+          onKeyDown={blurPosInputOnEnter}
         />
       </label>
       <label className="grid gap-1 text-sm font-medium text-slate-700">
@@ -221,12 +238,15 @@ export function SeniorPwdDiscountFields({
         <input
           aria-label={seniorPwdCountAriaLabel}
           className="h-10 rounded-md border border-slate-300 px-3"
+          inputMode="numeric"
           type="number"
+          enterKeyHint="done"
           min={0}
           max={1000}
           step={1}
           value={seniorPwdCount}
           onChange={(event) => onSeniorPwdCountChange(event.target.value)}
+          onKeyDown={blurPosInputOnEnter}
         />
       </label>
     </div>

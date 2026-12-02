@@ -385,8 +385,12 @@ test("bill-out warns when the charged total differs from the printed preview", a
   await printBillAndContinue(page, billOut);
   const checkout = page.getByRole("dialog", { name: "Checkout Table 4" });
   const cashInput = checkout.getByLabel("Bill-out cash received");
+  await page.setViewportSize({ width: 800, height: 600 });
   await cashInput.fill("99");
   await cashInput.press("Enter");
+  await expect(cashInput).not.toBeFocused();
+  await expect(cashInput).toBeInViewport();
+  await expect(checkout.getByRole("button", { name: "Complete Payment" })).toBeInViewport();
   expect(checkoutCalls).toBe(0);
   await cashInput.fill("100");
   await cashInput.press("Enter");

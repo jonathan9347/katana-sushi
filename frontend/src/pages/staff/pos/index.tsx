@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { Banknote, Landmark, LoaderCircle, Minus, Plus, Printer, Smartphone } from "lucide-react";
@@ -26,6 +26,7 @@ import NewCustomerFlowModal, {
   type NewCustomerReservation,
   type NewCustomerSelection
 } from "./NewCustomerFlowModal";
+import { blurPosInputOnEnter } from "./posInputKeyboard";
 import "./PosPage.css";
 
 type PosTransaction = {
@@ -211,6 +212,7 @@ export default function PosPage() {
   const [billOutSeniorPwdCount, setBillOutSeniorPwdCount] = useState("0");
   const [billOutPaymentMethod, setBillOutPaymentMethod] = useState<"cash" | "gcash" | "bank_transfer">("cash");
   const [billOutCashReceived, setBillOutCashReceived] = useState("");
+  const billOutCashInputRef = useRef<HTMLInputElement>(null);
   const [billOutApplyDiscount, setBillOutApplyDiscount] = useState(false);
   const [billOutMismatchWarning, setBillOutMismatchWarning] = useState("");
   const [orderPrintWarning, setOrderPrintWarning] = useState("");
@@ -838,6 +840,16 @@ export default function PosPage() {
     if (!activeSession || !preview || billOutStep !== "payment" || billOutMutation.isPending) return;
 
     billOutMutation.mutate({ billSlipTotal: preview.total });
+  }
+
+  function scrollBillOutPaymentIntoView() {
+    window.setTimeout(() => {
+      const input = billOutCashInputRef.current;
+      input?.scrollIntoView({ block: "nearest" });
+      input?.closest('[role="dialog"]')
+        ?.querySelector<HTMLElement>(".pos-primary-action")
+        ?.scrollIntoView({ block: "nearest" });
+    }, 300);
   }
 
   function handlePickupCheckout() {
@@ -1684,26 +1696,29 @@ export default function PosPage() {
                 <label className="grid gap-1 text-sm font-medium text-slate-700">
                   Cash received
                   <input
+                    ref={billOutCashInputRef}
                     aria-label="Bill-out cash received"
                     autoFocus
                     className="h-11 rounded-md border border-slate-300 px-3"
                     type="number"
+                    inputMode="decimal"
+                    enterKeyHint="done"
                     min={billOutPreviewQuery.data?.total ?? 0}
                     step="0.01"
                     value={billOutCashReceived}
                     onChange={(event) => setBillOutCashReceived(event.target.value)}
-                    onKeyDown={(event) => {
+                    onKeyDown={(event) => blurPosInputOnEnter(event, (enterEvent) => {
+                      scrollBillOutPaymentIntoView();
                       if (
-                        event.key === "Enter"
-                        && billOutStep === "payment"
+                        billOutStep === "payment"
                         && !billOutMutation.isPending
                         && billOutPreviewQuery.data
                         && Number(billOutCashReceived) >= billOutPreviewQuery.data.total
                       ) {
-                        event.preventDefault();
+                        enterEvent.preventDefault();
                         handleBillOutConfirm();
                       }
-                    }}
+                    })}
                   />
                   <span className="flex flex-wrap gap-2" role="group" aria-label="Quick cash amounts">
                     {([

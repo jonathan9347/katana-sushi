@@ -10,6 +10,7 @@ import { formatDateTime, humanizeEnum, shortRef } from "../../../lib/display";
 import { getPrintProfile } from "../../../print/printConfig";
 import { renderOrderSlip, renderPaidReceipt } from "../../../print/receiptTemplates";
 import { printReceiptDocument } from "./printLayout";
+import { blurPosInputOnEnter } from "./posInputKeyboard";
 
 type Guest = {
   id: string;
@@ -112,6 +113,11 @@ type DiningTable = {
     orders?: Array<{ order_type: string; items: Array<{ unit_price: number }> }>;
     unlimited_sessions?: Array<{ status: string }>;
   } | null;
+};
+
+type TableAvailabilitySelection = {
+  table: DiningTable;
+  status: "available" | "unavailable";
 };
 
 type UpcomingReservation = {
@@ -354,6 +360,7 @@ export default function DiningService({
   const [paymentMethod, setPaymentMethod] = useState<"cash" | "gcash" | "bank_transfer">("cash");
   const [showCheckout, setShowCheckout] = useState(false);
   const [addTableOpen, setAddTableOpen] = useState(false);
+  const [tableAvailabilitySelection, setTableAvailabilitySelection] = useState<TableAvailabilitySelection | null>(null);
   const [newTableCapacity, setNewTableCapacity] = useState("2");
   const [draggingTableId, setDraggingTableId] = useState<string | null>(null);
   const [dropTargetTableId, setDropTargetTableId] = useState<string | null>(null);
@@ -603,6 +610,14 @@ export default function DiningService({
         setDraggingTableId(null);
         setDropTargetTableId(null);
         toast("Tables combined.");
+      }
+      if (action.url.endsWith("/availability")) {
+        setTableAvailabilitySelection(null);
+        toast("Table availability updated.");
+      }
+      if (action.url.endsWith("/uncombine")) {
+        setTableAvailabilitySelection(null);
+        toast("Tables uncombined.");
       }
       if (action.url.endsWith("/checkout")) {
         if (result.transaction) setCompletedTransaction(result.transaction);
@@ -1047,6 +1062,9 @@ export default function DiningService({
                               state === "available" || (state === "reserved" && heldForSelectedReservation)
                             )
                             : state === "occupied" && Boolean(table.active_session);
+                        const canConfigureAvailability = boardPurpose === "existing_table"
+                          && (state === "available" || state === "unavailable");
+                        const canOpenTile = canSelect || canConfigureAvailability;
                         const reservationTableSelected = reservationTableSelection.includes(table.id);
                         const stateClass = state === "available"
                           ? "border-emerald-300 bg-emerald-50 text-emerald-950"
@@ -1096,15 +1114,19 @@ export default function DiningService({
                           onDrop: (event: DragEvent<HTMLElement>) => handleTableDrop(event, table),
                           className: `pos-table-card ${isCombinedTable ? "is-combined" : ""} ${dropTargetTableId === table.id ? "is-drop-target" : ""}`
                         };
-                        return canSelect ? (
+                        return canOpenTile ? (
                           <button
                             key={table.id}
                             {...dragProps}
                             type="button"
-                            aria-label={`${boardPurpose === "reservation" ? "Choose" : "Select"} ${title}, ${label}`}
+                            aria-label={`${boardPurpose === "reservation" ? "Choose" : canConfigureAvailability ? "Configure" : "Select"} ${title}, ${label}`}
                             aria-pressed={boardPurpose === "reservation" ? reservationTableSelected : undefined}
                             className={`${dragProps.className} is-selectable grid min-h-20 place-items-center rounded-lg border px-2 py-2 transition ${stateClass} ${reservationTableSelected ? "is-selected" : ""}`}
                             onClick={() => {
+                              if (canConfigureAvailability) {
+                                setTableAvailabilitySelection({ table, status: state });
+                                return;
+                              }
                               if (boardPurpose === "reservation") {
                                 const nextSelection = reservationTableSelection.includes(table.id)
                                   ? reservationTableSelection.filter((id) => id !== table.id)
@@ -1187,7 +1209,7 @@ export default function DiningService({
                   {boardPurpose !== "reservation" && (
                     <p className="text-sm text-slate-600">
                       {boardPurpose === "existing_table"
-                        ? "Select an occupied table to continue."
+                        ? "Select an occupied table or configure an available table."
                         : "Select a free table to continue."}
                     </p>
                   )}
@@ -1427,10 +1449,10 @@ export default function DiningService({
                             onDragOver={(event) => handleTableDragOver(event, table)}
                             onDragLeave={() => setDropTargetTableId((current) => current === table.id ? null : current)}
                             onDrop={(event) => handleTableDrop(event, table)}
-                            className={`rounded-lg border p-3 ${stateStyle} ${groupNumbers.length > 1 ? "is-combined" : ""} ${dropTargetTableId === table.id ? "is-drop-target" : ""}`}
+                            className={`pos-table-seating-card rounded-lg border p-3 ${stateStyle} ${groupNumbers.length > 1 ? "is-combined" : ""} ${dropTargetTableId === table.id ? "is-drop-target" : ""}`}
                           >
-                            <div className="flex items-start justify-between gap-2">
-                              <div>
+                            <div className="flex min-w-0 flex-wrap items-start justify-between gap-2">
+                              <div className="min-w-0 flex-1">
                                 <h4 className="font-bold">
                                   {groupNumbers.length > 1 ? `Tables ${groupNumbers.join(" + ")}` : `Table ${table.table_number}`}
                                   {reservation?.temporary_table_numbers.includes(table.table_number) && (
@@ -1460,7 +1482,7 @@ export default function DiningService({
                                 )}
                               </div>
                               {activeUnlimitedTableIds.has(table.id) && (
-                                <span className="whitespace-nowrap rounded bg-violet-800 px-2 py-1 text-xs font-bold text-white">Unlimited running</span>
+                                <span className="max-w-full whitespace-normal rounded bg-violet-800 px-2 py-1 text-xs font-bold text-white">Unlimited running</span>
                               )}
                             </div>
                           </article>
@@ -1564,7 +1586,7 @@ export default function DiningService({
                             <option value="">Leftover item (optional)</option>
                             {(productsQuery.data ?? []).filter((item) => item.is_available && item.is_included).map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
                           </select>
-                          <input className="h-9 w-20 rounded border border-slate-300 px-2" type="number" min={0} value={leftoverQuantity} onChange={(event) => setLeftoverQuantity(Number(event.target.value))} />
+                          <input className="h-9 w-20 rounded border border-slate-300 px-2" type="number" inputMode="numeric" enterKeyHint="done" min={0} value={leftoverQuantity} onChange={(event) => setLeftoverQuantity(Number(event.target.value))} onKeyDown={blurPosInputOnEnter} />
                           <ActionButton tone="muted" disabled={runMutation.isPending} onClick={() => {
                             const leftovers = leftoverProductId && leftoverQuantity > 0
                               ? [{ productId: leftoverProductId, quantity: leftoverQuantity }]
@@ -1578,11 +1600,14 @@ export default function DiningService({
                             <input
                               className="h-10 w-32 rounded border border-slate-300 px-2"
                               type="number"
+                              inputMode="numeric"
+                              enterKeyHint="done"
                               min={1}
                               max={100}
                               step={1}
                               value={packageCovers}
                               onChange={(event) => setDineHeadcount(Number(event.target.value))}
+                              onKeyDown={blurPosInputOnEnter}
                             />
                           </label>}
                           {unlimitedSettingsQuery.isError && <p className="text-sm text-red-700">Unlimited pricing could not be loaded.</p>}
@@ -1613,7 +1638,7 @@ export default function DiningService({
                       </label>
                       <label className="grid gap-1 text-sm font-medium text-slate-700">
                         Qty
-                        <input className="h-10 rounded border border-slate-300 px-2" type="number" min={1} step={1} value={quantity} disabled={orderControlsDisabled} onChange={(event) => setQuantity(Number(event.target.value))} />
+                        <input className="h-10 rounded border border-slate-300 px-2" type="number" inputMode="numeric" enterKeyHint="done" min={1} step={1} value={quantity} disabled={orderControlsDisabled} onChange={(event) => setQuantity(Number(event.target.value))} onKeyDown={blurPosInputOnEnter} />
                       </label>
                       <button className="mt-auto h-10 rounded border border-slate-300 px-3 font-bold hover:bg-slate-50 disabled:opacity-50" disabled={orderControlsDisabled} onClick={addDraftItem}>Add item</button>
                   </div>
@@ -1684,10 +1709,13 @@ export default function DiningService({
                           aria-label="Total guests at this table"
                           className="h-10 rounded border border-slate-300 px-3"
                           type="number"
+                          inputMode="numeric"
+                          enterKeyHint="done"
                           min="1"
                           step="1"
                           value={checkoutGuestCount}
                           onChange={(event) => setCheckoutGuestCount(event.target.value)}
+                          onKeyDown={blurPosInputOnEnter}
                         />
                       </label>
                       <label className="grid gap-1 text-sm font-semibold">
@@ -1696,11 +1724,14 @@ export default function DiningService({
                           aria-label="Senior/PWD guests"
                           className="h-10 rounded border border-slate-300 px-3"
                           type="number"
+                          inputMode="numeric"
+                          enterKeyHint="done"
                           min="0"
                           max={checkoutHeadcountValid ? checkoutGuestCountValue : undefined}
                           step="1"
                           value={checkoutSeniorPwdCount}
                           onChange={(event) => setCheckoutSeniorPwdCount(event.target.value)}
+                          onKeyDown={blurPosInputOnEnter}
                         />
                       </label>
                     </div>
@@ -1762,12 +1793,15 @@ export default function DiningService({
                 aria-label="New table seats"
                 className="h-10 rounded border border-slate-300 px-3"
                 type="number"
+                inputMode="numeric"
+                enterKeyHint="done"
                 min={1}
                 max={100}
                 step={1}
                 required
                 value={newTableCapacity}
                 onChange={(event) => setNewTableCapacity(event.target.value)}
+                onKeyDown={blurPosInputOnEnter}
               />
             </label>
             <p className="text-xs text-slate-500">A table number will be assigned automatically.</p>
@@ -1781,6 +1815,85 @@ export default function DiningService({
               </ActionButton>
             </div>
           </form>
+        </Dialog>
+        <Dialog
+          open={Boolean(tableAvailabilitySelection)}
+          title={tableAvailabilitySelection
+            ? (tableAvailabilitySelection.table.combined_table_numbers?.length ?? 1) > 1
+              ? `Tables ${(tableAvailabilitySelection.table.combined_table_numbers ?? []).join(" + ")}`
+              : `Table ${tableAvailabilitySelection.table.table_number}`
+            : "Table availability"}
+          onClose={() => setTableAvailabilitySelection(null)}
+          panelClassName="max-w-sm"
+        >
+          {tableAvailabilitySelection && (
+            <div className="grid gap-4">
+              <p className="text-sm text-slate-600">
+                {tableAvailabilitySelection.status === "available"
+                  ? "Mark this table unavailable?"
+                  : "Mark this table available?"}
+                {(tableAvailabilitySelection.table.combined_table_numbers?.length ?? 1) > 1
+                  ? " This applies to every table in the group."
+                  : ""}
+              </p>
+              <div className="flex flex-wrap justify-end gap-2">
+                {tableAvailabilitySelection.status === "available" && (
+                  <>
+                    <ActionButton
+                      tone="muted"
+                      disabled={runMutation.isPending}
+                      onClick={() => runAction(
+                        "patch",
+                        `/api/pos/dining/tables/${tableAvailabilitySelection.table.id}/availability`,
+                        { status: "unavailable" }
+                      )}
+                    >
+                      Mark unavailable
+                    </ActionButton>
+                    {(tableAvailabilitySelection.table.combined_table_numbers?.length ?? 1) > 1 && (
+                      <ActionButton
+                        tone="muted"
+                        disabled={runMutation.isPending}
+                        onClick={() => runAction(
+                          "post",
+                          `/api/pos/dining/tables/${tableAvailabilitySelection.table.id}/uncombine`
+                        )}
+                      >
+                        Uncombine
+                      </ActionButton>
+                    )}
+                  </>
+                )}
+                {tableAvailabilitySelection.status === "unavailable" && (
+                  <>
+                    <ActionButton
+                      tone="muted"
+                      disabled={runMutation.isPending}
+                      onClick={() => runAction(
+                        "patch",
+                        `/api/pos/dining/tables/${tableAvailabilitySelection.table.id}/availability`,
+                        { status: "available" }
+                      )}
+                    >
+                      Mark available
+                    </ActionButton>
+                    {(tableAvailabilitySelection.table.combined_table_numbers?.length ?? 1) > 1 && (
+                      <p className="w-full text-right text-xs text-slate-500">
+                        Uncombine is available only while the group is available.
+                      </p>
+                    )}
+                  </>
+                )}
+                <ActionButton
+                  tone="muted"
+                  disabled={runMutation.isPending}
+                  onClick={() => setTableAvailabilitySelection(null)}
+                >
+                  Close
+                </ActionButton>
+              </div>
+            </div>
+          )}
         </Dialog>
       </div>
     </MainContainer>
@@ -1839,7 +1952,7 @@ function CheckoutBill({
       {paymentMethod === "cash" && (
         <label className="grid gap-1 font-semibold">
           Cash received
-          <input className="h-10 rounded border border-slate-300 px-3" type="number" min={preview.total} step="0.01" value={cashReceived} onChange={(event) => onCashReceived(event.target.value)} />
+          <input className="h-10 rounded border border-slate-300 px-3" type="number" inputMode="decimal" enterKeyHint="done" min={preview.total} step="0.01" value={cashReceived} onChange={(event) => onCashReceived(event.target.value)} onKeyDown={blurPosInputOnEnter} />
         </label>
       )}
       <ActionButton disabled={pending || (paymentMethod === "cash" && Number(cashReceived) < preview.total)} onClick={onPay}>Complete checkout</ActionButton>

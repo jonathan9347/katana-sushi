@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 
 const tables = [
   ...Array.from({ length: 10 }, (_, index) => {
@@ -78,7 +78,9 @@ async function openPosWithTableMocks(
   onCreateTable: (capacity: number) => void = () => {},
   onSeat: (tableId: string) => void = () => {},
   onCombine: (sourceTableId: string, targetTableId: string) => void = () => {},
-  includeUnlimitedSession = false
+  includeUnlimitedSession = false,
+  onAvailabilityChange: (tableId: string, status: string) => void = () => {},
+  onUncombine: (tableId: string) => void = () => {}
 ) {
   const mockedTables = tables.map((table) => {
     const rootId = table.linked_to_table_id ?? table.id;
@@ -206,6 +208,45 @@ async function openPosWithTableMocks(
       await route.fulfill({ status: 201, json: { table: { ...mockedTables[3], id: "table-5", table_number: 17 } } });
       return;
     }
+    const availabilityMatch = url.pathname.match(/^\/api\/pos\/dining\/tables\/([^/]+)\/availability$/);
+    if (availabilityMatch && route.request().method() === "PATCH") {
+      const tableId = decodeURIComponent(availabilityMatch[1]);
+      const status = route.request().postDataJSON().status as string;
+      const selected = mockedTables.find((table) => table.id === tableId);
+      if (selected) {
+        const rootId = selected.linked_to_table_id ?? selected.id;
+        const group = mockedTables.filter((table) => (table.linked_to_table_id ?? table.id) === rootId);
+        for (const table of group) {
+          table.status = status;
+          table.unavailable_reason = status === "unavailable" ? "Unavailable" : null;
+        }
+      }
+      onAvailabilityChange(tableId, status);
+      await route.fulfill({ json: { table: selected ?? null } });
+      return;
+    }
+    const uncombineMatch = url.pathname.match(/^\/api\/pos\/dining\/tables\/([^/]+)\/uncombine$/);
+    if (uncombineMatch && route.request().method() === "POST") {
+      const tableId = decodeURIComponent(uncombineMatch[1]);
+      const group = mockedTables.filter((table) => (table.linked_to_table_id ?? table.id) === tableId);
+      if (group.some((table) => table.active_session)) {
+        await route.fulfill({
+          status: 409,
+          json: { message: "A table group with an active session cannot be uncombined." }
+        });
+        return;
+      }
+      for (const table of group) {
+        table.status = "available";
+        table.linked_to_table_id = null;
+        table.unavailable_reason = null;
+        table.combined_table_numbers = [table.table_number];
+        table.combined_capacity = table.capacity;
+      }
+      onUncombine(tableId);
+      await route.fulfill({ json: { table_ids: group.map((table) => table.id) } });
+      return;
+    }
     const combineMatch = url.pathname.match(/^\/api\/pos\/dining\/tables\/([^/]+)\/combine$/);
     if (combineMatch && route.request().method() === "POST") {
       const sourceTableId = decodeURIComponent(combineMatch[1]);
@@ -238,9 +279,21 @@ async function openPosWithTableMocks(
   await page.goto("/staff/pos");
 }
 
+async function expectTileDoesNotOverflow(tile: Locator) {
+  const dimensions = await tile.evaluate((element) => ({
+    clientHeight: element.clientHeight,
+    clientWidth: element.clientWidth,
+    scrollHeight: element.scrollHeight,
+    scrollWidth: element.scrollWidth
+  }));
+  expect(dimensions.scrollHeight).toBeLessThanOrEqual(dimensions.clientHeight);
+  expect(dimensions.scrollWidth).toBeLessThanOrEqual(dimensions.clientWidth);
+}
+
 test("walk-in board is a pure status grid and stages free-table choice without seating", async ({ page }) => {
   let sessionCreationCount = 0;
   await openPosWithTableMocks(page, "cashier", undefined, () => { sessionCreationCount += 1; });
+  await page.setViewportSize({ width: 768, height: 900 });
 
   await page.getByRole("button", { name: "Dine-in walk-in", exact: true }).click();
   await page.getByRole("button", { name: /California Roll/ }).click();
@@ -257,9 +310,13 @@ test("walk-in board is a pure status grid and stages free-table choice without s
   const combinedTable = tableBoard.getByRole("article", { name: "Tables 11 + 13, Occupied" });
   await expect(combinedTable).toBeVisible();
   await expect(combinedTable).toContainText("8 seats combined");
+  await expect(combinedTable).toContainText("Occupied");
   await expect(combinedTable).toContainText("Order ID 01");
   await expect(combinedTable).toContainText("Booked · Milo Booked");
   await expect(combinedTable).toContainText("Mix");
+  await expectTileDoesNotOverflow(combinedTable);
+  await page.setViewportSize({ width: 1024, height: 900 });
+  await expectTileDoesNotOverflow(combinedTable);
   await expect(tableBoard.getByRole("article", { name: "Table 12, Reserved" })).toBeVisible();
   await expect(tableBoard.getByRole("article", { name: "Table 13, Unavailable" })).toHaveCount(0);
   await expect(tableBoard.getByText("Upcoming reservations")).toHaveCount(0);
@@ -354,12 +411,12 @@ test("dragging one available table onto another combines them as one free group"
   await page.getByRole("button", { name: "Existing table", exact: true }).click();
 
   const tableBoard = page.getByRole("region", { name: "Table board" });
-  await tableBoard.getByRole("article", { name: "Table 14, Available" })
-    .dragTo(tableBoard.getByRole("article", { name: "Table 15, Available" }));
+  await tableBoard.getByRole("button", { name: "Configure Table 14, Available" })
+    .dragTo(tableBoard.getByRole("button", { name: "Configure Table 15, Available" }));
 
   await expect.poll(() => combined).toEqual(["table-4", "table-15"]);
   await expect(tableBoard.getByText("Tables 14 + 15").first()).toBeVisible();
-  const combinedAvailableTable = tableBoard.getByRole("article", { name: "Tables 14 + 15, Available" });
+  const combinedAvailableTable = tableBoard.getByRole("button", { name: "Configure Tables 14 + 15, Available" });
   await expect(combinedAvailableTable).toContainText("Tables 14 + 15");
   await expect(combinedAvailableTable).toContainText("8 seats combined");
   await expect(tableBoard.getByRole("region", { name: "Unavailable tables" })
@@ -374,7 +431,7 @@ test("dragging a free table onto an occupied table shares its active session", a
   await page.getByRole("button", { name: "Existing table", exact: true }).click();
 
   const tableBoard = page.getByRole("region", { name: "Table board" });
-  await tableBoard.getByRole("article", { name: "Table 14, Available" })
+  await tableBoard.getByRole("button", { name: "Configure Table 14, Available" })
     .dragTo(tableBoard.getByRole("button", { name: "Select Tables 11 + 13, Occupied" }));
 
   await expect.poll(() => combined).toEqual(["table-4", "table-1"]);
@@ -390,10 +447,102 @@ test("dragging a free table onto an occupied table shares its active session", a
   await expect(combinedTable).toContainText("Order ID 01");
   await expect(combinedTable).toContainText("Booked · Milo Booked");
   await expect(combinedTable).toContainText("Mix");
+  for (const width of [768, 1024]) {
+    await page.setViewportSize({ width, height: 900 });
+    await expectTileDoesNotOverflow(combinedTable);
+  }
   await combinedTable.click();
   const sessionDialog = page.getByRole("dialog", { name: "Table 11 session" });
   await expect(sessionDialog.getByRole("button", { name: "Start timer" })).toBeVisible();
   await expect(sessionDialog.getByRole("button", { name: "Add round" })).toBeVisible();
+});
+
+test("Existing table can mark a table unavailable and available again", async ({ page }) => {
+  const availabilityChanges: Array<[string, string]> = [];
+  await openPosWithTableMocks(page, "cashier", undefined, undefined, undefined, false, (tableId, status) => {
+    availabilityChanges.push([tableId, status]);
+  });
+  await page.getByRole("button", { name: "Existing table", exact: true }).click();
+
+  const tableBoard = page.getByRole("region", { name: "Table board" });
+  await tableBoard.getByRole("button", { name: "Configure Table 14, Available" }).click();
+  const dialog = page.getByRole("dialog", { name: "Table 14" });
+  await dialog.getByRole("button", { name: "Mark unavailable" }).click();
+  await expect.poll(() => availabilityChanges).toEqual([["table-4", "unavailable"]]);
+  await expect(tableBoard.getByRole("region", { name: "Unavailable tables" })
+    .getByRole("button", { name: "Configure Table 14, Unavailable" })).toBeVisible();
+
+  await tableBoard.getByRole("button", { name: "Configure Table 14, Unavailable" }).click();
+  await page.getByRole("dialog", { name: "Table 14" })
+    .getByRole("button", { name: "Mark available" }).click();
+  await expect.poll(() => availabilityChanges).toEqual([
+    ["table-4", "unavailable"],
+    ["table-4", "available"]
+  ]);
+  await expect(tableBoard.getByRole("region", { name: "Available tables" })
+    .getByRole("button", { name: "Configure Table 14, Available" })).toBeVisible();
+});
+
+test("combined available group can be marked unavailable and uncombined", async ({ page }) => {
+  const availabilityChanges: Array<[string, string]> = [];
+  let uncombinedTableId = "";
+  await openPosWithTableMocks(
+    page,
+    "cashier",
+    undefined,
+    undefined,
+    undefined,
+    false,
+    (tableId, status) => availabilityChanges.push([tableId, status]),
+    (tableId) => { uncombinedTableId = tableId; }
+  );
+  await page.getByRole("button", { name: "Existing table", exact: true }).click();
+
+  const tableBoard = page.getByRole("region", { name: "Table board" });
+  await tableBoard.getByRole("button", { name: "Configure Table 14, Available" })
+    .dragTo(tableBoard.getByRole("button", { name: "Configure Table 15, Available" }));
+  const combinedTile = tableBoard.getByRole("button", { name: "Configure Tables 14 + 15, Available" });
+  await combinedTile.click();
+  await page.getByRole("dialog", { name: "Tables 14 + 15" })
+    .getByRole("button", { name: "Mark unavailable" }).click();
+  await expect.poll(() => availabilityChanges).toEqual([["table-15", "unavailable"]]);
+
+  const unavailableTile = tableBoard.getByRole("button", { name: "Configure Tables 14 + 15, Unavailable" });
+  await unavailableTile.click();
+  const unavailableDialog = page.getByRole("dialog", { name: "Tables 14 + 15" });
+  await expect(unavailableDialog.getByText("Uncombine is available only while the group is available.")).toBeVisible();
+  await unavailableDialog.getByRole("button", { name: "Mark available" }).click();
+  await expect(tableBoard.getByRole("button", { name: "Configure Tables 14 + 15, Available" })).toBeVisible();
+
+  await tableBoard.getByRole("button", { name: "Configure Tables 14 + 15, Available" }).click();
+  await page.getByRole("dialog", { name: "Tables 14 + 15" })
+    .getByRole("button", { name: "Uncombine" }).click();
+  await expect.poll(() => uncombinedTableId).toBe("table-15");
+  await expect(tableBoard.getByRole("region", { name: "Available tables" })
+    .getByRole("button", { name: "Configure Table 14, Available" })).toBeVisible();
+  await expect(tableBoard.getByRole("region", { name: "Available tables" })
+    .getByRole("button", { name: "Configure Table 15, Available" })).toBeVisible();
+});
+
+test("occupied combined group opens its session without availability or uncombine controls", async ({ page }) => {
+  let uncombineCount = 0;
+  await openPosWithTableMocks(
+    page,
+    "cashier",
+    undefined,
+    undefined,
+    undefined,
+    true,
+    undefined,
+    () => { uncombineCount += 1; }
+  );
+  await page.getByRole("button", { name: "Existing table", exact: true }).click();
+  const tableBoard = page.getByRole("region", { name: "Table board" });
+  await tableBoard.getByRole("button", { name: "Select Tables 11 + 13, Occupied" }).click();
+  const sessionDialog = page.getByRole("dialog", { name: "Table 11 session" });
+  await expect(sessionDialog.getByRole("button", { name: "Start timer" })).toBeVisible();
+  await expect(sessionDialog.getByRole("button", { name: "Uncombine" })).toHaveCount(0);
+  expect(uncombineCount).toBe(0);
 });
 
 test("table board is presented as a dialog and Escape follows the existing Back behavior", async ({ page }) => {

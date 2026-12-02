@@ -15,6 +15,7 @@ import {
 import { useQuery } from "@tanstack/react-query";
 import { api } from "../../../lib/api";
 import { shortRef } from "../../../lib/display";
+import { blurPosInputOnEnter } from "./posInputKeyboard";
 import "./NewCustomerFlowModal.css";
 
 type Service = "dine_in" | "takeout";
@@ -540,9 +541,12 @@ export default function NewCustomerFlowModal({ open, onClose, onStartOrdering, i
                   ref={(node) => { firstActionRef.current = node; }}
                   type="search"
                   aria-label="Search pickup orders by customer or reference"
+                  inputMode="search"
+                  enterKeyHint="search"
                   placeholder="Enter at least 2 characters"
                   value={pickupSearch}
                   onChange={(event) => setPickupSearch(event.target.value)}
+                  onKeyDown={blurPosInputOnEnter}
                 />
               </label>
               {pickupSearch.trim().length < 2 ? (

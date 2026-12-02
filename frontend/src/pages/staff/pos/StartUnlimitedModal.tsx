@@ -1,6 +1,7 @@
 import { FormEvent, useMemo, useState } from "react";
 import { Button } from "../../../components/ui/button";
 import { Dialog } from "../../../components/ui/dialog";
+import { blurPosInputOnEnter } from "./posInputKeyboard";
 
 type StartUnlimitedModalProps = {
   open: boolean;
@@ -41,11 +42,14 @@ export default function StartUnlimitedModal({ open, pending, pricePerPerson, onC
           <span>Guests</span>
           <input
             className="h-10 rounded-md border border-slate-300 px-3 text-sm"
+            inputMode="numeric"
             min="1"
             required
             type="number"
+            enterKeyHint="done"
             value={paxCount}
             onChange={(event) => setPaxCount(event.target.value)}
+            onKeyDown={blurPosInputOnEnter}
           />
         </label>
         <div className="rounded-md border border-slate-200 bg-slate-50 p-3">

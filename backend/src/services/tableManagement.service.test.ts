@@ -6,6 +6,7 @@ import {
   assertCanChangeTableAvailability,
   assertCanEditTableSeats,
   assertCanLinkUnavailableTable,
+  assertCanUncombineTable,
   getNextTableNumber,
   type ManagedTableState
 } from "./tableManagement.service";
@@ -47,6 +48,30 @@ test("blocks manual unavailability for occupied or linked tables", () => {
     () => assertCanChangeTableAvailability(table({ linked_to_table_id: "table-2" }), "available"),
     /automatically/
   );
+  assert.throws(
+    () => assertCanChangeTableAvailability(table({ has_reservation_hold: true }), "unavailable"),
+    /held for a reservation/
+  );
+});
+
+test("uncombine is allowed only for available groups without sessions or reservation holds", () => {
+  assert.doesNotThrow(() => assertCanUncombineTable(table()));
+  assert.throws(
+    () => assertCanUncombineTable(table({ status: "occupied", has_active_session: true })),
+    /active session/
+  );
+  assert.throws(
+    () => assertCanUncombineTable(table({ has_reservation_hold: true })),
+    /held for a reservation/
+  );
+  assert.throws(
+    () => assertCanUncombineTable(table({ has_active_order: true })),
+    /with an order/
+  );
+  assert.throws(
+    () => assertCanUncombineTable(table({ status: "unavailable" })),
+    /available table group/
+  );
 });
 
 test("allows linking an unavailable table only to a seated active table that is not itself linked", () => {
@@ -61,6 +86,10 @@ test("allows linking an unavailable table only to a seated active table that is 
   assert.throws(
     () => assertCanLinkUnavailableTable(source, table({ id: "table-2", status: "occupied" })),
     /seated customer/
+  );
+  assert.throws(
+    () => assertCanLinkUnavailableTable({ ...source, has_reservation_hold: true }, seatedTarget),
+    /held for a reservation/
   );
   assert.throws(
     () => assertCanLinkUnavailableTable(source, { ...seatedTarget, linked_to_table_id: "table-3" }),

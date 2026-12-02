@@ -861,8 +861,37 @@
 
 .pos-table-card {
   position: relative;
+  width: 100%;
+  min-width: 0;
   min-height: 80px;
+  height: auto;
+  align-content: start;
   border-radius: 7px;
+  overflow-wrap: anywhere;
+  text-align: center;
+}
+
+.pos-table-card > span:not(.pos-table-check) {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.pos-table-seating-card {
+  min-width: 0;
+  min-height: 80px;
+  height: auto;
+  overflow-wrap: anywhere;
+}
+
+.pos-table-seating-card > div,
+.pos-table-seating-card h4,
+.pos-table-seating-card p,
+.pos-table-seating-card span {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 .pos-table-card.is-selectable {
@@ -1397,9 +1426,11 @@
   border: 0;
   border-radius: 24px !important;
   animation: pos-modal-rise-in 260ms ease-out both;
+  max-height: calc(100vh - 2rem);
+  max-height: calc(100dvh - 2rem);
 }
 .pos-payment-dialog > div:first-child { border-bottom: 0; padding: 20px 24px 12px; }
-.pos-payment-dialog > div:last-child { padding: 12px 24px 24px; }
+.pos-payment-dialog > div:last-child { padding: 12px 24px 24px; scroll-padding-block: 12px; }
 .pos-payment-dialog form > div:first-child,
 .pos-payment-dialog form > section.rounded-md {
   border: 0;
