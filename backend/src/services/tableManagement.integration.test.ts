@@ -135,3 +135,71 @@ test("checkout closes the session and frees its linked table in one database tra
   assert.equal(state.linked?.status, "available");
   assert.equal(state.linked?.linked_to_table_id, null);
 });
+
+test("combined tables share an active session and all become available at checkout", async () => {
+  const cashier = await prisma.user.findFirst({
+    where: { role: "cashier" },
+    select: { id: true }
+  });
+  assert.ok(cashier, "Restored copy must contain a cashier account.");
+  const maximum = await prisma.table.aggregate({ _max: { table_number: true } });
+  const firstNumber = (maximum._max.table_number ?? 0) + 1;
+  const [mainTable, secondTable, thirdTable] = await prisma.$transaction(async (tx) => Promise.all([
+    tx.table.create({ data: { table_number: firstNumber, capacity: 2, status: "available" } }),
+    tx.table.create({ data: { table_number: firstNumber + 1, capacity: 2, status: "available" } }),
+    tx.table.create({ data: { table_number: firstNumber + 2, capacity: 4, status: "available" } })
+  ]));
+
+  const firstCombine = await cashierRequest(
+    `/api/pos/dining/tables/${secondTable.id}/combine`,
+    "POST",
+    { targetTableId: mainTable.id }
+  );
+  assert.equal(firstCombine.status, 200, await firstCombine.text());
+  const sessionResponse = await cashierRequest("/api/pos/dining/sessions", "POST", {
+    tableId: mainTable.id
+  });
+  const sessionText = await sessionResponse.text();
+  assert.equal(sessionResponse.status, 201, sessionText);
+  const sessionId = (JSON.parse(sessionText) as { session: { id: string } }).session.id;
+
+  const secondCombine = await cashierRequest(
+    `/api/pos/dining/tables/${thirdTable.id}/combine`,
+    "POST",
+    { targetTableId: mainTable.id }
+  );
+  assert.equal(secondCombine.status, 200, await secondCombine.text());
+  const tablesResponse = await cashierRequest("/api/pos/dining/tables", "GET", undefined);
+  const tablesPayload = JSON.parse(await tablesResponse.text()) as {
+    tables: Array<{
+      id: string;
+      combined_capacity: number;
+      combined_table_numbers: number[];
+      active_session: { id: string } | null;
+    }>;
+  };
+  const groupedTables = tablesPayload.tables.filter((table) =>
+    [mainTable.id, secondTable.id, thirdTable.id].includes(table.id)
+  );
+  assert.equal(groupedTables.length, 3);
+  assert.deepEqual(groupedTables.map((table) => table.active_session?.id), [sessionId, sessionId, sessionId]);
+  assert.deepEqual(groupedTables.map((table) => table.combined_capacity), [8, 8, 8]);
+
+  const checkoutResponse = await cashierRequest(
+    `/api/pos/dining/sessions/${sessionId}/checkout`,
+    "POST",
+    { paymentMethod: "cash", guestCount: 1, seniorPwdCount: 0, cashReceived: 0 }
+  );
+  const checkoutText = await checkoutResponse.text();
+  assert.equal(checkoutResponse.status, 201, checkoutText);
+  const releasedTables = await prisma.table.findMany({
+    where: { id: { in: [mainTable.id, secondTable.id, thirdTable.id] } },
+    orderBy: { table_number: "asc" },
+    select: { status: true, linked_to_table_id: true }
+  });
+  assert.deepEqual(releasedTables, [
+    { status: "available", linked_to_table_id: null },
+    { status: "available", linked_to_table_id: null },
+    { status: "available", linked_to_table_id: null }
+  ]);
+});

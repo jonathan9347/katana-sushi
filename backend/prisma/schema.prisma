@@ -630,6 +630,7 @@ model UnlimitedRound {
   id           String   @id @default(cuid())
   session_id   String
   round_number Int
+  pax_count    Int?
   served_at    DateTime @default(now())
 
   session UnlimitedSession     @relation(fields: [session_id], references: [id], onDelete: Cascade)

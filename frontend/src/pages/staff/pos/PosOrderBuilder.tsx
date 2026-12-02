@@ -27,8 +27,8 @@ type Props = {
   selectionContent?: ReactNode;
   actionInSelectionView?: boolean;
   cartSelectionStatus?: ReactNode;
-  sessionControls?: ReactNode;
   selectionSummary?: string | null;
+  onOpenTableSession?: () => void;
   currentOrderPath?: string[];
   onClearCurrentOrder?: () => void;
   customerService: ServiceType;
@@ -40,7 +40,6 @@ type Props = {
   unlimitedPricePerPerson: number | null;
   activeUnlimitedPaxCount?: number | null;
   activeUnlimitedPricePerPerson?: number | null;
-  unlimitedMenuActive: boolean;
   unlimitedMenuScope: string | null;
   products: PosProduct[];
   productsLoading: boolean;
@@ -70,6 +69,10 @@ type Props = {
 
 function money(value: number) {
   return `PHP ${value.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
+function amount(value: number) {
+  return value.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
 function getCartPrice(item: CartItem, cartKey: PosCartKey) {
@@ -111,8 +114,8 @@ export default function PosOrderBuilder({
   selectionContent,
   actionInSelectionView = false,
   cartSelectionStatus,
-  sessionControls,
   selectionSummary = null,
+  onOpenTableSession,
   currentOrderPath = [],
   onClearCurrentOrder,
   customerService,
@@ -124,7 +127,6 @@ export default function PosOrderBuilder({
   unlimitedPricePerPerson,
   activeUnlimitedPaxCount = null,
   activeUnlimitedPricePerPerson = null,
-  unlimitedMenuActive,
   unlimitedMenuScope,
   products,
   productsLoading,
@@ -149,14 +151,14 @@ export default function PosOrderBuilder({
   const [showActionSuccess, setShowActionSuccess] = useState(false);
   const normalizedSearch = menuSearch.trim().toLocaleLowerCase();
   const menuProducts = useMemo(
-    () => unlimitedMenuActive && !showAllUnlimitedMenuItems
+    () => cartKey !== "takeout" && orderType === "unlimited" && !showAllUnlimitedMenuItems
       ? products.filter((product) => {
         const classification = product.cart_compatibility?.unlimited.classification;
         return product.cart_compatibility?.unlimited.allowed
           && (classification === "included_in_unlimited" || classification === "unlimited_only");
       })
       : products,
-    [products, showAllUnlimitedMenuItems, unlimitedMenuActive]
+    [cartKey, orderType, products, showAllUnlimitedMenuItems]
   );
   const categories = useMemo(() => {
     const counts = new Map<string, number>();
@@ -206,7 +208,8 @@ export default function PosOrderBuilder({
 
   useEffect(() => {
     setShowAllUnlimitedMenuItems(false);
-  }, [unlimitedMenuScope]);
+    setSelectedCategory("All");
+  }, [orderType, unlimitedMenuScope]);
 
   function addProduct(product: PosProduct, diningOrderType?: CartItem["diningOrderType"]) {
     onAddItem(product, diningOrderType);
@@ -269,7 +272,35 @@ export default function PosOrderBuilder({
         {selectionContent ?? <Card className="pos-menu-card min-w-0">
           <CardHeader className="pos-menu-header gap-3">
             <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
-              <CardTitle>Menu</CardTitle>
+              <div className="pos-menu-title-tools">
+                <CardTitle>Menu</CardTitle>
+                {isDineIn && orderType === "unlimited" && (
+                  <div className="pos-unlimited-menu-toggle" role="group" aria-label="Filter menu for Unlimited">
+                    <button
+                      type="button"
+                      className={`pos-unlimited-menu-filter${showAllUnlimitedMenuItems ? " is-selected" : ""}`}
+                      aria-pressed={showAllUnlimitedMenuItems}
+                      onClick={() => {
+                        setShowAllUnlimitedMenuItems(true);
+                        setSelectedCategory("All");
+                      }}
+                    >
+                      All
+                    </button>
+                    <button
+                      type="button"
+                      className={`pos-unlimited-menu-filter${!showAllUnlimitedMenuItems ? " is-selected" : ""}`}
+                      aria-pressed={!showAllUnlimitedMenuItems}
+                      onClick={() => {
+                        setShowAllUnlimitedMenuItems(false);
+                        setSelectedCategory("All");
+                      }}
+                    >
+                      Unli included
+                    </button>
+                  </div>
+                )}
+              </div>
               <div className="pos-menu-tools">
                 <label className="relative block w-full sm:max-w-xs">
                   <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" aria-hidden="true" />
@@ -284,22 +315,6 @@ export default function PosOrderBuilder({
                 </label>
               </div>
             </div>
-            {unlimitedMenuActive && (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2">
-                <p className="text-sm font-semibold text-amber-950">
-                  {showAllUnlimitedMenuItems ? "Showing all menu items" : "Showing Unlimited items only"}
-                </p>
-                <label className="flex cursor-pointer items-center gap-2 text-sm font-semibold text-amber-950">
-                  <input
-                    type="checkbox"
-                    aria-label="Show all items"
-                    checked={showAllUnlimitedMenuItems}
-                    onChange={(event) => setShowAllUnlimitedMenuItems(event.target.checked)}
-                  />
-                  Show all items
-                </label>
-              </div>
-            )}
             <div className="pos-category-filters" role="group" aria-label="Filter menu by category">
               {categories.map(({ name, count }) => (
                 <button
@@ -386,7 +401,18 @@ export default function PosOrderBuilder({
             <div className="min-w-0">
               <CardTitle>{isPickup ? "Pickup order" : "Order"}</CardTitle>
               {selectionSummary && (
-                <p className="pos-order-context" title={selectionSummary}>{selectionSummary}</p>
+                customerType === "existing_table" && onOpenTableSession ? (
+                  <button
+                    type="button"
+                    className="pos-order-context p-0 text-left hover:underline"
+                    aria-label={`Open ${selectionSummary.replace(" selected", "")} session`}
+                    onClick={onOpenTableSession}
+                  >
+                    {selectionSummary}
+                  </button>
+                ) : (
+                  <p className="pos-order-context" title={selectionSummary}>{selectionSummary}</p>
+                )
               )}
               <span className="pos-order-type-chip">
                 {isPickup ? "Pickup" : customerService === "takeout" ? "Takeout" : customerType === "existing_table" ? "Existing table" : customerType === "new_customer" ? (customerPath === "reservation" ? "Reservation" : "Dine-in walk-in") : "Dine-in"}
@@ -427,8 +453,8 @@ export default function PosOrderBuilder({
                 </div>
                 {orderType === "unlimited" && (
                   <>
-                    <label className="pos-headcount-control grid gap-1 text-sm font-medium text-slate-700">
-                      Unlimited headcount
+                    <div className="pos-headcount-control">
+                      <span>Unlimited headcount</span>
                       <span className="pos-headcount-stepper">
                         <button
                           type="button"
@@ -436,16 +462,10 @@ export default function PosOrderBuilder({
                           disabled={activeUnlimitedPaxCount !== null || headcount <= 1}
                           onClick={() => onHeadcountChange(headcount - 1)}
                         ><Minus /></button>
-                        <input
+                        <output
                           aria-label="Unlimited headcount"
-                          type="number"
-                          min={1}
-                          max={100}
-                          step={1}
-                          value={headcount}
-                          disabled={activeUnlimitedPaxCount !== null}
-                          onChange={(event) => onHeadcountChange(Number(event.target.value))}
-                        />
+                          aria-live="polite"
+                        >{headcount}</output>
                         <button
                           type="button"
                           aria-label="Increase headcount"
@@ -453,11 +473,6 @@ export default function PosOrderBuilder({
                           onClick={() => onHeadcountChange(headcount + 1)}
                         ><Plus /></button>
                       </span>
-                    </label>
-                    <div className="rounded-md bg-amber-50 p-3 text-sm text-amber-950">
-                      {unlimitedPackageEstimate === null
-                        ? "Unlimited package pricing is unavailable."
-                        : `Unlimited package: ${packagePaxCount} × ${money(Number(packagePricePerPerson))} = ${money(unlimitedPackageEstimate)}${activeUnlimitedPaxCount !== null ? " (active session)" : " (estimated; due at bill-out)"}`}
                     </div>
                   </>
                 )}
@@ -559,19 +574,18 @@ export default function PosOrderBuilder({
               </>
             )}
 
-            {sessionControls}
             {cartSelectionStatus}
 
           </CardContent>
-          <div className="pos-order-footer grid gap-2 border-t border-slate-200 pt-4 text-sm">
-              <div className="flex items-center justify-between text-slate-600"><span>Subtotal</span><span>{money(subtotal)}</span></div>
+          <div className="pos-order-footer pos-cart-totals grid gap-2 border-t border-slate-200 pt-4 text-sm">
+              <div className="pos-cart-total-line"><span>Subtotal</span><span>{amount(subtotal)}</span></div>
               {hasUnlimitedItems && unlimitedPackageEstimate !== null && (
-                <div className="flex items-center justify-between text-slate-600">
-                  <span>Unlimited package · due at bill-out</span>
-                  <span>{money(unlimitedPackageEstimate)}</span>
+                <div className="pos-cart-total-line">
+                  <span>Unli</span>
+                  <span>{amount(unlimitedPackageEstimate)}</span>
                 </div>
               )}
-              <div className="flex items-center justify-between text-lg font-semibold text-slate-950"><span>Total</span><span>{money(total)}</span></div>
+              <div className="pos-cart-total-line pos-cart-grand-total"><span>Total</span><span>{money(total)}</span></div>
               {!actionInSelectionView && (
                 <Button
                   className={`pos-primary-action mt-2 min-h-12${actionPending ? " is-processing" : ""}${showActionSuccess ? " is-success" : ""}`}

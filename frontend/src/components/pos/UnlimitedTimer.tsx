@@ -20,7 +20,7 @@ export default function UnlimitedTimer({ firstRoundAt, endsAt }: UnlimitedTimerP
   if (!firstRoundAt) {
     return (
       <div className="rounded-md border border-amber-200 bg-amber-50 p-3 text-sm font-semibold text-amber-900">
-        Timer starts after first round
+        Timer not started
       </div>
     );
   }

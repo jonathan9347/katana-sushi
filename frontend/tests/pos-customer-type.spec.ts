@@ -113,13 +113,13 @@ test("inline order paths open table, reservation, and pickup selection views", a
   await page.getByRole("region", { name: "POS order builder" }).getByRole("button", { name: /Iced Tea Beverage/ }).click();
   await page.getByRole("button", { name: "Proceed" }).click();
   await expect(page.getByRole("region", { name: "Table board" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Select Table 12, Free" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Select Table 12, Available" })).toBeVisible();
   await expect(page.locator(".pos-cart-line-name")).toHaveText("Iced Tea");
   await expect(page.locator(".pos-quantity-stepper")).toContainText("1");
   await expect(page.getByText("Upcoming reservations")).toHaveCount(0);
   await expect(page.getByText("Active tables")).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Seat walk-in" })).toHaveCount(0);
-  await page.getByRole("button", { name: "Select Table 12, Free" }).click();
+  await page.getByRole("button", { name: "Select Table 12, Available" }).click();
   await expect(page.getByRole("region", { name: "POS order builder" })).toBeVisible();
   await expect(page.getByText("Table 12 selected")).toBeVisible();
   await expect(page.getByRole("button", { name: "Confirm & Print" })).toBeVisible();
@@ -241,7 +241,7 @@ test("confirms a walk-in dine-in order atomically after table selection and rese
   await page.getByRole("button", { name: "Proceed" }).click();
   await expect(page.getByRole("region", { name: "Table board" })).toBeVisible();
   await expect(builder.locator(".pos-cart-line-name")).toHaveText("California Roll");
-  await page.getByRole("button", { name: "Select Table 12, Free" }).click();
+  await page.getByRole("button", { name: "Select Table 12, Available" }).click();
 
   await page.getByRole("button", { name: "Confirm & Print" }).click();
   const slip = await expectReceiptPrint(page, "Order DIN-20261022-ABC12345");

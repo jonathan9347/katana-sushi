@@ -204,6 +204,42 @@
   gap: 8px;
 }
 
+.pos-menu-title-tools {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.pos-unlimited-menu-toggle {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid #e8dfde;
+  border-radius: 999px;
+  background: #f7f4f3;
+}
+
+.pos-unlimited-menu-filter {
+  min-height: 28px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: #655b5c;
+  font-size: 11px;
+  font-weight: 750;
+  white-space: nowrap;
+}
+
+.pos-unlimited-menu-filter.is-selected {
+  background: var(--pos-red);
+  color: #fff;
+}
+
 
 
 .pos-order-stage {
@@ -543,23 +579,43 @@
   color: #fff;
 }
 
-.pos-headcount-stepper {
-  display: grid;
-  grid-template-columns: 40px minmax(0, 1fr) 40px;
+.pos-headcount-control {
+  display: flex;
+  min-height: 32px;
   align-items: center;
-  overflow: hidden;
-  border: 1px solid #ded3d1;
-  border-radius: 8px;
-  background: #fff;
+  justify-content: space-between;
+  gap: 8px;
+  color: #514747;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.pos-headcount-stepper {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 3px;
+  padding: 2px;
+  border: 1px solid #e8dfde;
+  border-radius: 9px;
+  background: #f7f4f3;
 }
 
 .pos-headcount-stepper button {
   display: grid;
-  height: 40px;
+  width: 26px;
+  height: 26px;
   place-items: center;
-  border: 0;
-  background: #faf7f6;
+  border: 1px solid #e8dfde;
+  border-radius: 6px;
+  background: #fff;
   color: #514747;
+}
+
+.pos-headcount-stepper button:not(:disabled):hover {
+  border-color: #c99a97;
+  background: #fff8f7;
+  color: var(--pos-red);
 }
 
 .pos-headcount-stepper button:disabled {
@@ -567,25 +623,16 @@
 }
 
 .pos-headcount-stepper button svg {
-  width: 15px;
-  height: 15px;
+  width: 12px;
+  height: 12px;
 }
 
-.pos-headcount-stepper input {
-  width: 100%;
-  height: 40px;
-  border: 0;
-  border-radius: 0;
-  padding: 0 5px;
-  text-align: center;
+.pos-headcount-stepper output {
+  min-width: 22px;
+  color: #332b2b;
+  font-size: 12px;
   font-weight: 800;
-  appearance: textfield;
-}
-
-.pos-headcount-stepper input::-webkit-inner-spin-button,
-.pos-headcount-stepper input::-webkit-outer-spin-button {
-  margin: 0;
-  appearance: none;
+  text-align: center;
 }
 
 .pos-cart-lines {
@@ -762,10 +809,50 @@
   flex: 0 0 auto;
 }
 
-.pos-table-grid {
-  grid-template-columns: repeat(8, minmax(0, 1fr));
+.pos-table-status-layout {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
-  padding-bottom: 10px;
+}
+
+.pos-table-status-section {
+  min-width: 0;
+  border: 1px solid #ece4e3;
+  border-radius: 10px;
+  background: #fff;
+  padding: 6px;
+}
+
+.pos-table-status-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.pos-table-status-heading > span {
+  display: grid;
+  min-width: 22px;
+  height: 22px;
+  place-items: center;
+  border-radius: 99px;
+  background: #f3efee;
+  font-size: 11px;
+}
+
+.pos-table-status-section .pos-table-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(92px, 1fr));
+  gap: 8px;
+  padding-bottom: 0;
+}
+
+@media (max-width: 600px) {
+  .pos-table-status-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .pos-table-card {
@@ -788,9 +875,18 @@
   box-shadow: inset 0 0 0 1px #9e332c;
 }
 
+.pos-table-card[draggable="true"] {
+  cursor: grab;
+}
+
+.pos-table-card.is-drop-target {
+  outline: 2px dashed #9e332c;
+  outline-offset: 2px;
+}
+
 .pos-table-modal .pos-table-card {
-  min-height: 80px;
-  padding: 8px;
+  min-height: 60px;
+  padding: 4px;
 }
 
 .pos-table-modal .pos-table-card > span {
@@ -847,17 +943,6 @@
 .pos-table-modal-footer button {
   min-height: 44px;
   border-radius: 6px;
-}
-
-.pos-table-manage-action {
-  border: 1px solid #ded3d1;
-  background: #fff;
-  color: #322829;
-}
-
-.pos-table-manage-action:hover {
-  border-color: var(--pos-red);
-  color: var(--pos-red);
 }
 
 .pos-reservation-capacity-track {
@@ -1267,10 +1352,10 @@
 }
 .pos-order-footer::before { left: -11px; }
 .pos-order-footer::after { right: -11px; }
-.pos-order-footer > div:first-child { color: var(--pos-muted) !important; }
-.pos-order-footer > div:last-of-type { align-items: baseline; }
-.pos-order-footer > div:last-of-type span:first-child { color: var(--pos-ink); }
-.pos-order-footer > div:last-of-type span:last-child { color: var(--pos-red); font-size: 28px; }
+.pos-order-footer > .pos-cart-total-line { color: var(--pos-muted); }
+.pos-order-footer > .pos-cart-grand-total { align-items: baseline; color: var(--pos-ink); }
+.pos-order-footer > .pos-cart-grand-total span:first-child { color: var(--pos-ink); }
+.pos-order-footer > .pos-cart-grand-total span:last-child { color: var(--pos-red); font-size: 16px; }
 .pos-primary-action {
   height: 58px;
   border: 0;
@@ -1508,16 +1593,16 @@
 .pos-cart-lines::-webkit-scrollbar-thumb, .pos-order-workspace::-webkit-scrollbar-thumb, .pos-menu-card > div:last-child::-webkit-scrollbar-thumb { border-radius: 8px; background: #d7cdcd; }
 .pos-order-footer {
   flex: 0 0 auto;
-  gap: 5px;
+  gap: 4px;
   margin-top: 0;
-  padding: 12px 18px 14px;
+  padding: 9px 18px 11px;
 }
 .pos-order-footer::before, .pos-order-footer::after { top: -9px; width: 16px; height: 16px; }
 .pos-order-footer::before { left: -8px; }
 .pos-order-footer::after { right: -8px; }
-.pos-order-footer > div:first-child { font-size: 13px; }
-.pos-order-footer > div:last-of-type { font-size: 14px; font-weight: 700; }
-.pos-order-footer > div:last-of-type span:last-child { font-size: 22px; font-weight: 700; }
+.pos-order-footer > .pos-cart-total-line { align-items: center; font-size: 11px; line-height: 1.25; }
+.pos-order-footer > .pos-cart-grand-total { font-size: 12px; font-weight: 800; }
+.pos-order-footer > .pos-cart-grand-total span:last-child { font-size: 16px; font-weight: 800; }
 .pos-primary-action { height: 48px; min-height: 48px; border-radius: 14px; font-size: 15px; font-weight: 700; }
 .pos-primary-action > svg { width: 16px; height: 16px; }
 

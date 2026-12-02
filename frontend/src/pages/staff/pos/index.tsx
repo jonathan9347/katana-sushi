@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
-import { Banknote, Landmark, LoaderCircle, Printer, Smartphone } from "lucide-react";
+import { Banknote, Landmark, LoaderCircle, Minus, Plus, Printer, Smartphone } from "lucide-react";
 import PaymentModal, { SeniorPwdDiscountFields } from "./PaymentModal";
 import { PosCartKey, PosProduct, usePosCart } from "./store";
 import { api } from "../../../lib/api";
@@ -70,6 +70,7 @@ type PosUnlimitedSession = {
   pax_count: number;
   price_per_pax: number;
   status: string;
+  created_at?: string;
   ends_at: string;
   first_round_at: string | null;
   extensions: Array<{ minutes: number; created_at: string }>;
@@ -179,6 +180,10 @@ export default function PosPage() {
     () => localStorage.getItem(LAST_COMMITTED_ORDER_STORAGE_KEY)
   );
   const [paymentOpen, setPaymentOpen] = useState(false);
+  const [tableSessionOpen, setTableSessionOpen] = useState(false);
+  const [addingRoundGuests, setAddingRoundGuests] = useState(false);
+  const [additionalGuestCount, setAdditionalGuestCount] = useState(0);
+  const [pendingUnlimitedRoundId, setPendingUnlimitedRoundId] = useState<string | null>(null);
   const [billOutOpen, setBillOutOpen] = useState(false);
   const [billOutStep, setBillOutStep] = useState<"bill" | "payment">("bill");
   const [billOutGuestCount, setBillOutGuestCount] = useState("1");
@@ -188,11 +193,6 @@ export default function PosPage() {
   const [billOutApplyDiscount, setBillOutApplyDiscount] = useState(false);
   const [billOutMismatchWarning, setBillOutMismatchWarning] = useState("");
   const [orderPrintWarning, setOrderPrintWarning] = useState("");
-  const [unlimitedGuestDialogOpen, setUnlimitedGuestDialogOpen] = useState(false);
-  const [unlimitedGuestCountInput, setUnlimitedGuestCountInput] = useState("");
-  const [unlimitedGuestsConfirmed, setUnlimitedGuestsConfirmed] = useState(false);
-  const [pendingUnlimitedProduct, setPendingUnlimitedProduct] = useState<PosProduct | null>(null);
-  const [unlimitedGuestCountError, setUnlimitedGuestCountError] = useState("");
   const [extendingUnlimited, setExtendingUnlimited] = useState(false);
   const role = getStoredRole();
   const allowed = role === "admin" || role === "cashier";
@@ -276,15 +276,18 @@ export default function PosPage() {
       ) ?? null
     : null;
   const activeUnlimitedSession = activeSession?.unlimited_sessions.find((session) => session.status === "active") ?? null;
+  const latestCompletedUnlimitedSession = activeSession?.unlimited_sessions.find((session) => session.status === "completed") ?? null;
+  const hasCommittedTableOrders = activeSession?.orders.some((order) =>
+    order.status === "committed" || order.status === "released"
+  ) ?? false;
   const cartKey: PosCartKey = isDineIn
     ? "dine_in_ala_carte"
     : "takeout";
   const items = carts[cartKey];
   const hasUnlimitedItems = items.some((item) => item.diningOrderType === "unlimited");
-  const unlimitedMenuActive = isDineIn && (hasUnlimitedItems || Boolean(activeUnlimitedSession));
   const unlimitedMenuScope = activeUnlimitedSession
     ? `session:${activeUnlimitedSession.id}`
-    : hasUnlimitedItems ? `cart:${draftKeys[cartKey]}` : null;
+    : isDineIn ? `cart:${draftKeys[cartKey]}` : null;
   const selectedReservationSeats = reservationTableSelection.reduce((total, table) => total + table.capacity, 0);
   const reservationTablesReady = reservationTableSelection.length > 0
     && Boolean(selectedReservation)
@@ -395,6 +398,42 @@ export default function PosPage() {
     onError: (error) => toast(getApiErrorMessage(error, "Unable to start the Unlimited session."))
   });
 
+  const addUnlimitedRoundMutation = useMutation({
+    mutationFn: async (input: {
+      diningSessionId: string;
+      unlimitedSessionId: string | null;
+      basePaxCount: number;
+      additionalGuests: number;
+    }) => {
+      let unlimitedSessionId = input.unlimitedSessionId;
+      if (!unlimitedSessionId) {
+        const prepared = await api.post<{ unlimited_session: PosUnlimitedSession }>(
+          `/api/pos/dining/sessions/${input.diningSessionId}/unlimited-sessions`,
+          { paxCount: input.basePaxCount, startTimer: false }
+        );
+        unlimitedSessionId = prepared.data.unlimited_session.id;
+      }
+      const response = await api.post<{
+        round: { id: string; round_number: number };
+        unlimited_session: PosUnlimitedSession;
+      }>(`/api/pos/dining/unlimited-sessions/${unlimitedSessionId}/rounds`, {
+        additionalGuests: input.additionalGuests
+      });
+      return response.data;
+    },
+    onSuccess: ({ round }) => {
+      setPendingUnlimitedRoundId(round.id);
+      setDineOrderType("unlimited");
+      selectCart("dine_in_ala_carte");
+      setAdditionalGuestCount(0);
+      setAddingRoundGuests(false);
+      setTableSessionOpen(false);
+      queryClient.invalidateQueries({ queryKey: ["pos", "dining", "sessions"] });
+      toast(`Round ${round.round_number} is ready. Add its products to the menu.`);
+    },
+    onError: (error) => toast(getApiErrorMessage(error, "Unable to add an Unlimited round."))
+  });
+
   const extendUnlimitedSessionMutation = useMutation({
     mutationFn: async (unlimitedSessionId: string) => {
       const response = await api.post<{ extension: { minutes: number }; session: PosUnlimitedSession }>(
@@ -468,6 +507,8 @@ export default function PosPage() {
       setBillOutStep("bill");
       clearCurrentOrderPath();
       setSelectedDiningSessionId("");
+      setPendingUnlimitedRoundId(null);
+      setTableSessionOpen(false);
       queryClient.invalidateQueries({ queryKey: ["pos", "dining", "sessions"] });
       queryClient.invalidateQueries({ queryKey: ["pos", "dining", "tables"] });
       queryClient.invalidateQueries({ queryKey: ["pos", "dining", "upcoming-reservations"] });
@@ -544,6 +585,9 @@ export default function PosPage() {
           idempotencyKey: draftKeys[cartKey],
           orderType: hasUnlimitedItems ? "unlimited" : "ala_carte",
           ...(hasUnlimitedItems ? { paxCount: headcount } : {}),
+          ...(hasUnlimitedItems && pendingUnlimitedRoundId
+            ? { unlimitedRoundId: pendingUnlimitedRoundId }
+            : {}),
           items: items.map((item) => {
             const itemOrderType = item.diningOrderType ?? "ala_carte";
             return {
@@ -564,6 +608,7 @@ export default function PosPage() {
       clearCartFor(cartKey);
       rotateDraftKey(cartKey);
       setSelectedDiningSessionId(order.dining_session_id);
+      setPendingUnlimitedRoundId(null);
       setSelectedReservation(null);
       setSelectionView("menu");
       setCustomerType("existing_table");
@@ -694,6 +739,36 @@ export default function PosPage() {
     }
   }
 
+  function openBillOutDialog() {
+    if (!activeSession) return;
+    setBillOutGuestCount(String(Math.max(
+      activeSession.guests.length,
+      activeUnlimitedSession?.pax_count ?? 0,
+      latestCompletedUnlimitedSession?.pax_count ?? 0,
+      headcount,
+      1
+    )));
+    setBillOutStep("bill");
+    setBillOutSeniorPwdCount("0");
+    setBillOutCashReceived("");
+    setBillOutApplyDiscount(false);
+    setTableSessionOpen(false);
+    setBillOutOpen(true);
+  }
+
+  function handleAddRoundContinue() {
+    if (!activeSession) {
+      toast("Select an active table before adding a round.");
+      return;
+    }
+    addUnlimitedRoundMutation.mutate({
+      diningSessionId: activeSession.id,
+      unlimitedSessionId: activeUnlimitedSession?.id ?? null,
+      basePaxCount: activeUnlimitedSession?.pax_count ?? headcount,
+      additionalGuests: additionalGuestCount
+    });
+  }
+
   function handleBillOutConfirm() {
     const preview = billOutPreviewQuery.data;
     if (!activeSession || !preview || billOutStep !== "payment" || billOutMutation.isPending) return;
@@ -777,6 +852,8 @@ export default function PosPage() {
 
   function chooseCustomerEntry(entry: "walk_in" | "reservation" | "pickup", service = customerService) {
     setSelectedDiningSessionId("");
+    setPendingUnlimitedRoundId(null);
+    setTableSessionOpen(false);
     if (service === "dine_in") {
       setCustomerType("new_customer");
       if (entry === "reservation") {
@@ -790,8 +867,6 @@ export default function PosPage() {
         setSelectedTable(null);
         setSelectedReservation(null);
       }
-      setUnlimitedGuestsConfirmed(false);
-      setPendingUnlimitedProduct(null);
       setSelectionView("menu");
       return;
     }
@@ -825,8 +900,6 @@ export default function PosPage() {
     setReservationTableSelection([]);
     setSelectedPickupOrder(null);
     setCurrentOrderPath([]);
-    setUnlimitedGuestsConfirmed(false);
-    setPendingUnlimitedProduct(null);
     setCustomerName("");
     setDineOrderType("ala_carte");
     setDineHeadcount(1);
@@ -845,12 +918,15 @@ export default function PosPage() {
     setSelectedReservation(null);
     setSelectedPickupOrder(null);
     setSelectedDiningSessionId("");
-    setUnlimitedGuestsConfirmed(false);
-    setPendingUnlimitedProduct(null);
+    setPendingUnlimitedRoundId(null);
+    setTableSessionOpen(false);
     setSelectionView("table-board");
   }
 
   function selectTable(selection: { tableId: string; tableNumber: number; sessionId: string | null }) {
+    if (selection.sessionId !== selectedDiningSessionId) {
+      setPendingUnlimitedRoundId(null);
+    }
     setSelectedTable({
       id: selection.tableId,
       number: selection.tableNumber,
@@ -896,44 +972,13 @@ export default function PosPage() {
   }
 
   function selectDineOrderType(nextType: "ala_carte" | "unlimited") {
-    if (nextType === "unlimited") {
-      setPendingUnlimitedProduct(null);
-      setUnlimitedGuestCountInput("");
-      setUnlimitedGuestCountError("");
-      setUnlimitedGuestDialogOpen(true);
-      return;
-    }
     setDineOrderType(nextType);
     selectCart("dine_in_ala_carte");
   }
 
   function addOrderBuilderItem(product: PosProduct, diningOrderType?: "ala_carte" | "unlimited") {
-    if (diningOrderType === "unlimited" && !unlimitedGuestsConfirmed) {
-      setPendingUnlimitedProduct(product);
-      setUnlimitedGuestCountInput("");
-      setUnlimitedGuestCountError("");
-      setUnlimitedGuestDialogOpen(true);
-      return;
-    }
     if (diningOrderType) addItemTo(cartKey, product, 1, diningOrderType);
     else addItem(product);
-  }
-
-  function confirmUnlimitedGuestCount() {
-    const guests = Number(unlimitedGuestCountInput);
-    if (!Number.isInteger(guests) || guests < 1 || guests > 100) {
-      setUnlimitedGuestCountError("Enter a whole number of guests from 1 to 100.");
-      return;
-    }
-    setDineHeadcount(guests);
-    setDineOrderType("unlimited");
-    selectCart("dine_in_ala_carte");
-    setUnlimitedGuestsConfirmed(true);
-    if (pendingUnlimitedProduct) {
-      addItemTo(cartKey, pendingUnlimitedProduct, 1, "unlimited");
-      setPendingUnlimitedProduct(null);
-    }
-    setUnlimitedGuestDialogOpen(false);
   }
 
   function handlePrimaryAction() {
@@ -988,7 +1033,6 @@ export default function PosPage() {
             !Number.isInteger(headcount)
             || headcount < 1
             || headcount > 100
-            || !unlimitedGuestsConfirmed
             || unlimitedSettingsQuery.isError
             || !unlimitedSettingsQuery.data
           ))
@@ -1094,103 +1138,6 @@ export default function PosPage() {
               )}
             </div>
           ) : null}
-          sessionControls={activeSession ? (
-            <section aria-label="Active table session controls" className="grid gap-3 rounded-md border border-slate-200 bg-slate-50 p-3">
-              <div>
-                <p className="font-semibold text-slate-900">Table {activeSession.table.table_number} session</p>
-                <p className="text-xs text-slate-600">{activeSession.guests.length} recorded guests</p>
-              </div>
-              {activeUnlimitedSession ? (
-                <>
-                  <UnlimitedTimer
-                    firstRoundAt={activeUnlimitedSession.first_round_at}
-                    endsAt={activeUnlimitedSession.ends_at}
-                  />
-                  <p className="text-sm font-semibold text-slate-800">
-                    Unlimited package: {activeUnlimitedSession.pax_count} × {money(Number(activeUnlimitedSession.price_per_pax))}
-                  </p>
-                  <Button
-                    variant="outline"
-                    disabled={
-                      extendUnlimitedSessionMutation.isPending
-                      || unlimitedSettingsQuery.isLoading
-                      || unlimitedSettingsQuery.isError
-                      || !unlimitedSettingsQuery.data?.extension_minutes
-                    }
-                    onClick={() => {
-                      const minutes = unlimitedSettingsQuery.data?.extension_minutes;
-                      if (minutes && window.confirm(`Extend this Unlimited session by ${minutes} minutes? There is no fee.`)) {
-                        extendUnlimitedSessionMutation.mutate(activeUnlimitedSession.id);
-                      }
-                    }}
-                  >
-                    {extendUnlimitedSessionMutation.isPending ? "Extending..." : "Extend Session"}
-                  </Button>
-                  <p className="text-xs text-slate-600">
-                    {unlimitedSettingsQuery.isError
-                      ? "Unable to load the configured extension duration."
-                      : `Adds ${unlimitedSettingsQuery.data?.extension_minutes ?? "—"} minutes · no fee`}
-                  </p>
-                  <Button
-                    variant="outline"
-                    disabled={endUnlimitedSessionMutation.isPending}
-                    onClick={() => {
-                      if (window.confirm("End the Unlimited session now?")) {
-                        endUnlimitedSessionMutation.mutate(activeUnlimitedSession.id);
-                      }
-                    }}
-                  >
-                    {endUnlimitedSessionMutation.isPending ? "Ending session..." : "End Session"}
-                  </Button>
-                </>
-              ) : isDineIn && orderType === "unlimited" ? (
-                <Button
-                  variant="outline"
-                  disabled={
-                    startUnlimitedSessionMutation.isPending
-                    || unlimitedSettingsQuery.isLoading
-                    || unlimitedSettingsQuery.isError
-                    || !unlimitedSettingsQuery.data
-                    || !Number.isInteger(headcount)
-                    || headcount < 1
-                    || headcount > 100
-                  }
-                  onClick={() => startUnlimitedSessionMutation.mutate({
-                    sessionId: activeSession.id,
-                    paxCount: headcount
-                  })}
-                >
-                  {startUnlimitedSessionMutation.isPending ? "Starting session..." : "Start Unlimited Session"}
-                </Button>
-              ) : null}
-              <Button
-                variant="outline"
-                disabled={
-                  billOutMutation.isPending
-                  || carts.dine_in_ala_carte.length > 0
-                  || carts.dine_in_unlimited.length > 0
-                }
-                onClick={() => {
-                  setBillOutGuestCount(String(Math.max(
-                    activeSession.guests.length,
-                    activeUnlimitedSession?.pax_count ?? 0,
-                    headcount,
-                    1
-                  )));
-                  setBillOutStep("bill");
-                  setBillOutSeniorPwdCount("0");
-                  setBillOutCashReceived("");
-                  setBillOutApplyDiscount(false);
-                  setBillOutOpen(true);
-                }}
-              >
-                Print Bill
-              </Button>
-              {(carts.dine_in_ala_carte.length > 0 || carts.dine_in_unlimited.length > 0) && (
-                <p className="text-xs text-slate-600">Commit or clear the dine-in cart before billing out.</p>
-              )}
-            </section>
-          ) : null}
           selectionSummary={selectedTable
             ? selectedReservation
               ? `${selectedReservation.name} · ${selectedReservation.time} · Table${selectedTable.tableNumbers.length === 1 ? "" : "s"} ${selectedTable.tableNumbers.join(", ")} selected`
@@ -1198,6 +1145,7 @@ export default function PosPage() {
             : selectedReservation
               ? `${selectedReservation.name} · ${selectedReservation.time} · ${selectedReservation.partySize} guests · choose table(s)`
               : null}
+          onOpenTableSession={() => setTableSessionOpen(true)}
           currentOrderPath={currentOrderPath}
           onClearCurrentOrder={clearCurrentOrderPath}
           customerService={customerService}
@@ -1214,7 +1162,6 @@ export default function PosPage() {
           unlimitedPricePerPerson={unlimitedSettingsQuery.data?.price_per_person ?? null}
           activeUnlimitedPaxCount={activeUnlimitedSession?.pax_count ?? null}
           activeUnlimitedPricePerPerson={activeUnlimitedSession?.price_per_pax ?? null}
-          unlimitedMenuActive={unlimitedMenuActive}
           unlimitedMenuScope={unlimitedMenuScope}
           onAddItem={(product, itemOrderType) => {
             if (!isPickupCustomer) addOrderBuilderItem(product, itemOrderType);
@@ -1241,58 +1188,210 @@ export default function PosPage() {
         onStartOrdering={startNewCustomerOrdering}
       />
       <Dialog
-        open={unlimitedGuestDialogOpen}
-        title="Unlimited guest count"
+        open={tableSessionOpen}
+        title={addingRoundGuests
+          ? "Add Unlimited round"
+          : `Table ${activeSession?.table.table_number ?? selectedTable?.number ?? ""} session`}
         onClose={() => {
-          setUnlimitedGuestDialogOpen(false);
-          setPendingUnlimitedProduct(null);
-          setUnlimitedGuestCountError("");
+          setTableSessionOpen(false);
+          setAddingRoundGuests(false);
         }}
       >
-        <form
-          className="grid gap-4"
-          onSubmit={(event) => {
-            event.preventDefault();
-            confirmUnlimitedGuestCount();
-          }}
-        >
-          <p className="text-sm text-slate-600">
-            Enter the number of guests for the Unlimited package before adding Unlimited items.
-          </p>
-          <label className="grid gap-1 text-sm font-medium text-slate-700">
-            Number of guests
-            <input
-              autoFocus
-              aria-label="Unlimited guest count"
-              className="h-11 rounded-md border border-slate-300 px-3"
-              type="number"
-              min={1}
-              max={100}
-              step={1}
-              required
-              value={unlimitedGuestCountInput}
-              onChange={(event) => {
-                setUnlimitedGuestCountInput(event.target.value);
-                setUnlimitedGuestCountError("");
-              }}
-            />
-          </label>
-          {unlimitedGuestCountError && <p role="alert" className="text-sm text-red-700">{unlimitedGuestCountError}</p>}
-          <div className="flex justify-end gap-2">
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => {
-                setUnlimitedGuestDialogOpen(false);
-                setPendingUnlimitedProduct(null);
-                setUnlimitedGuestCountError("");
-              }}
-            >
-              Cancel
-            </Button>
-            <Button type="submit">Continue</Button>
+        {addingRoundGuests ? (
+          <div className="grid justify-items-center gap-4">
+            <p className="text-sm font-medium text-slate-700">Additional guests (optional)</p>
+            <div className="flex items-center gap-3" role="group" aria-label="Additional guests">
+              <Button
+                type="button"
+                variant="outline"
+                aria-label="Decrease additional guests"
+                disabled={additionalGuestCount <= 0}
+                onClick={() => setAdditionalGuestCount((count) => Math.max(count - 1, 0))}
+              >
+                <Minus aria-hidden="true" />
+              </Button>
+              <output className="min-w-10 text-center text-lg font-semibold" aria-label="Additional guest count">
+                {additionalGuestCount}
+              </output>
+              <Button
+                type="button"
+                variant="outline"
+                aria-label="Increase additional guests"
+                disabled={
+                  additionalGuestCount >= Math.max(100 - (activeUnlimitedSession?.pax_count ?? headcount), 0)
+                }
+                onClick={() => setAdditionalGuestCount((count) => count + 1)}
+              >
+                <Plus aria-hidden="true" />
+              </Button>
+            </div>
+            <div className="flex w-full justify-end gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                disabled={addUnlimitedRoundMutation.isPending}
+                onClick={() => setAddingRoundGuests(false)}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                disabled={!activeSession || addUnlimitedRoundMutation.isPending}
+                onClick={handleAddRoundContinue}
+              >
+                {addUnlimitedRoundMutation.isPending ? "Adding round..." : "Continue"}
+              </Button>
+            </div>
           </div>
-        </form>
+        ) : !activeSession ? (
+          <p role="status" className="text-sm text-slate-600">Loading the active table session...</p>
+        ) : (
+          <div className="grid gap-4">
+            {activeUnlimitedSession?.first_round_at ? (
+              <>
+                <UnlimitedTimer
+                  firstRoundAt={activeUnlimitedSession.first_round_at}
+                  endsAt={activeUnlimitedSession.ends_at}
+                />
+                <div className="grid gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={
+                      extendUnlimitedSessionMutation.isPending
+                      || unlimitedSettingsQuery.isLoading
+                      || unlimitedSettingsQuery.isError
+                      || !unlimitedSettingsQuery.data?.extension_minutes
+                    }
+                    onClick={() => extendUnlimitedSessionMutation.mutate(activeUnlimitedSession.id)}
+                  >
+                    {extendUnlimitedSessionMutation.isPending
+                      ? "Extending..."
+                      : `Extend (${unlimitedSettingsQuery.data?.extension_minutes ?? 30} min, no fee)`}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => {
+                      setAdditionalGuestCount(0);
+                      setAddingRoundGuests(true);
+                    }}
+                  >
+                    Add round
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={
+                      endUnlimitedSessionMutation.isPending
+                      || carts.dine_in_ala_carte.length > 0
+                      || carts.dine_in_unlimited.length > 0
+                    }
+                    onClick={() => endUnlimitedSessionMutation.mutate(activeUnlimitedSession.id)}
+                  >
+                    {endUnlimitedSessionMutation.isPending ? "Ending session..." : "End session"}
+                  </Button>
+                </div>
+              </>
+            ) : activeUnlimitedSession ? (
+              <>
+                <p className="text-sm text-slate-600">The timer has not started.</p>
+                <div className="grid gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={
+                      startUnlimitedSessionMutation.isPending
+                      || unlimitedSettingsQuery.isLoading
+                      || unlimitedSettingsQuery.isError
+                      || !unlimitedSettingsQuery.data
+                    }
+                    onClick={() => startUnlimitedSessionMutation.mutate({
+                      sessionId: activeSession.id,
+                      paxCount: activeUnlimitedSession.pax_count
+                    })}
+                  >
+                    {startUnlimitedSessionMutation.isPending ? "Starting timer..." : "Start timer"}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => {
+                      setAdditionalGuestCount(0);
+                      setAddingRoundGuests(true);
+                    }}
+                  >
+                    Add round
+                  </Button>
+                </div>
+              </>
+            ) : latestCompletedUnlimitedSession ? (
+              <>
+                <p className="text-sm text-slate-600">The Unlimited session has ended.</p>
+                <Button
+                  type="button"
+                  disabled={
+                    billOutMutation.isPending
+                    || carts.dine_in_ala_carte.length > 0
+                    || carts.dine_in_unlimited.length > 0
+                  }
+                  onClick={openBillOutDialog}
+                >
+                  Print Bill
+                </Button>
+              </>
+            ) : (
+              <>
+                <p className="text-sm text-slate-600">Start the timer to begin an Unlimited session.</p>
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={
+                    startUnlimitedSessionMutation.isPending
+                    || unlimitedSettingsQuery.isLoading
+                    || unlimitedSettingsQuery.isError
+                    || !unlimitedSettingsQuery.data
+                    || !Number.isInteger(headcount)
+                    || headcount < 1
+                    || headcount > 100
+                  }
+                  onClick={() => startUnlimitedSessionMutation.mutate({
+                    sessionId: activeSession.id,
+                    paxCount: headcount
+                  })}
+                >
+                  {startUnlimitedSessionMutation.isPending ? "Starting timer..." : "Start timer"}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => {
+                    setAdditionalGuestCount(0);
+                    setAddingRoundGuests(true);
+                  }}
+                >
+                  Add round
+                </Button>
+                {hasCommittedTableOrders && (
+                  <Button
+                    type="button"
+                    disabled={
+                      billOutMutation.isPending
+                      || carts.dine_in_ala_carte.length > 0
+                      || carts.dine_in_unlimited.length > 0
+                    }
+                    onClick={openBillOutDialog}
+                  >
+                    Print Bill
+                  </Button>
+                )}
+              </>
+            )}
+            {(carts.dine_in_ala_carte.length > 0 || carts.dine_in_unlimited.length > 0) && (
+              <p className="text-xs text-slate-600">Commit or clear the cart before ending the session or printing the bill.</p>
+            )}
+          </div>
+        )}
       </Dialog>
       <PaymentModal
         open={paymentOpen}
@@ -1362,6 +1461,33 @@ export default function PosPage() {
           {billOutPreviewQuery.isError && <p role="alert" className="text-sm text-red-700">Unable to calculate the bill. Check the guest counts and retry.</p>}
           {billOutPreviewQuery.data && (
             <div className="grid gap-2 rounded-md bg-slate-50 p-3 text-sm">
+              {billOutPreviewQuery.data.unlimited_lines.length > 0 && (
+                <section className="grid gap-1">
+                  <p className="font-semibold text-slate-800">Unlimited per round</p>
+                  {billOutPreviewQuery.data.unlimited_lines.map((line, index) => (
+                    <TotalLine
+                      key={`${line.name}-${index}`}
+                      label={`${line.name} · ${line.quantity} × ${money(line.unit_price)}`}
+                      value={line.total_price}
+                    />
+                  ))}
+                </section>
+              )}
+              {billOutPreviewQuery.data.a_la_carte_lines.length > 0 && (
+                <section className="grid gap-1">
+                  <p className="font-semibold text-slate-800">A la carte items</p>
+                  {billOutPreviewQuery.data.a_la_carte_lines.map((line, index) => (
+                    <TotalLine
+                      key={`${line.name}-${index}`}
+                      label={`${line.quantity} × ${line.name}`}
+                      value={line.total_price}
+                    />
+                  ))}
+                </section>
+              )}
+              {billOutPreviewQuery.data.leftover_lines.map((line, index) => (
+                <TotalLine key={`${line.name}-${index}`} label={line.name} value={line.total} />
+              ))}
               <TotalLine label="Subtotal" value={billOutPreviewQuery.data.subtotal} />
               {billOutApplyDiscount && (
                 <TotalLine
@@ -1369,7 +1495,7 @@ export default function PosPage() {
                   value={-billOutPreviewQuery.data.discount_amount}
                 />
               )}
-              <TotalLine label="Amount due" value={billOutPreviewQuery.data.total} strong />
+              <TotalLine label="Total due" value={billOutPreviewQuery.data.total} strong />
             </div>
           )}
           {billOutStep === "payment" && (

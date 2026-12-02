@@ -628,6 +628,21 @@ test("checkout frees linked tables and archives a temporary table", async () => 
       is_archived: false
     }
   });
+  const combination = await prisma.tableCombination.create({
+    data: {
+      status: "active",
+      members: {
+        create: [
+          { table_id: linkedFixture.tableId, order_index: 0 },
+          { table_id: linkedTable.id, order_index: 1 }
+        ]
+      }
+    }
+  });
+  await prisma.diningTableSession.update({
+    where: { id: linkedFixture.sessionId },
+    data: { table_combination_id: combination.id, seat_count_at_start: 4 }
+  });
   const linkedCheckout = await checkout(linkedFixture);
   const linkedText = await linkedCheckout.text();
   assert.equal(linkedCheckout.status, 201, linkedText);
@@ -636,6 +651,18 @@ test("checkout frees linked tables and archives a temporary table", async () => 
   assert.equal(freedLink.status, "available");
   assert.equal(freedLink.linked_to_table_id, null);
   assert.equal(freedLink.unavailable_reason, null);
+  assert.equal((await prisma.tableCombination.findUniqueOrThrow({
+    where: { id: combination.id },
+    select: { status: true }
+  })).status, "completed");
+  const combinedTransaction = await prisma.posTransaction.findUniqueOrThrow({
+    where: { dining_session_id: linkedFixture.sessionId },
+    select: { table_ids_snapshot: true }
+  });
+  assert.deepEqual(
+    (combinedTransaction.table_ids_snapshot as string[]).sort(),
+    [linkedFixture.tableId, linkedTable.id].sort()
+  );
 
   const temporaryFixture = await createFixture({ temporary: true });
   await createOrder(temporaryFixture, "committed", { suffix: `${testRunKey}-temporary` });

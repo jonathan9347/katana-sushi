@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, Printer } from "lucide-react";
 import { Dialog } from "../../../components/ui/dialog";
@@ -100,6 +100,8 @@ type DiningTable = {
   id: string;
   table_number: number;
   capacity: number;
+  combined_capacity?: number;
+  combined_table_numbers?: number[];
   status: string;
   linked_to_table_id: string | null;
   unavailable_reason: string | null;
@@ -214,6 +216,16 @@ function formatTime(value: string) {
 
 function normalizeTableStatus(status: string) {
   return status.trim().toLowerCase();
+}
+
+type TableBoardStatus = "available" | "occupied" | "reserved" | "unavailable";
+
+function getTableBoardStatus(table: DiningTable, reservation?: UpcomingReservation): TableBoardStatus {
+  const status = normalizeTableStatus(table.status);
+  if (table.active_session || status === "occupied") return "occupied";
+  if (table.linked_to_table_id || status === "unavailable") return "unavailable";
+  if (reservation && ["upcoming", "late"].includes(reservation.state)) return "reserved";
+  return status === "available" ? "available" : "unavailable";
 }
 
 function getTableOrderTypeLabel(session: DiningTable["active_session"]) {
@@ -336,11 +348,10 @@ export default function DiningService({
   const [checkoutSeniorPwdCount, setCheckoutSeniorPwdCount] = useState("0");
   const [paymentMethod, setPaymentMethod] = useState<"cash" | "gcash" | "bank_transfer">("cash");
   const [showCheckout, setShowCheckout] = useState(false);
-  const [manageTablesOpen, setManageTablesOpen] = useState(false);
+  const [addTableOpen, setAddTableOpen] = useState(false);
   const [newTableCapacity, setNewTableCapacity] = useState("2");
-  const [seatDrafts, setSeatDrafts] = useState<Record<string, string>>({});
-  const [tableReasons, setTableReasons] = useState<Record<string, string>>({});
-  const [linkTargets, setLinkTargets] = useState<Record<string, string>>({});
+  const [draggingTableId, setDraggingTableId] = useState<string | null>(null);
+  const [dropTargetTableId, setDropTargetTableId] = useState<string | null>(null);
   const [temporaryTableReservationId, setTemporaryTableReservationId] = useState<string | null>(null);
   const [reservationTableSelection, setReservationTableSelection] = useState<string[]>([]);
   const [completedTransaction, setCompletedTransaction] = useState<CheckoutTransaction | null>(null);
@@ -486,11 +497,6 @@ export default function DiningService({
     && Number.isInteger(checkoutSeniorPwdCountValue)
     && checkoutSeniorPwdCountValue >= 0
     && checkoutSeniorPwdCountValue <= checkoutGuestCountValue;
-  const seatedTables = (tablesQuery.data ?? []).filter((table) =>
-    Boolean(table.active_session?.guests.length) &&
-    !table.linked_to_table_id &&
-    normalizeTableStatus(table.status) === "occupied"
-  );
   const orderedReservations = [...(upcomingReservationsQuery.data ?? [])].sort((left, right) => {
     const priority = (state: UpcomingReservation["state"]) =>
       state === "arrived" || state === "late" ? 0 : 1;
@@ -504,13 +510,26 @@ export default function DiningService({
       reservationsByTableNumber.set(tableNumber, reservation);
     }
   }
-  const activeUnlimitedTableIds = new Set((sessionsQuery.data ?? [])
+  const tableBoardSections: Array<{ status: TableBoardStatus; title: string; tables: DiningTable[] }> = [
+    { status: "available", title: "Available", tables: [] },
+    { status: "occupied", title: "Occupied", tables: [] },
+    { status: "reserved", title: "Reserved", tables: [] },
+    { status: "unavailable", title: "Unavailable", tables: [] }
+  ];
+  for (const table of tablesQuery.data ?? []) {
+    const status = getTableBoardStatus(table, reservationsByTableNumber.get(table.table_number));
+    tableBoardSections.find((section) => section.status === status)?.tables.push(table);
+  }
+  const activeUnlimitedRootIds = new Set((sessionsQuery.data ?? [])
     .filter((item) => item.unlimited_sessions.some((unlimited) =>
       unlimited.status === "active" &&
       Boolean(unlimited.first_round_at) &&
       new Date(unlimited.ends_at).getTime() > Date.now()
     ))
     .map((item) => item.table_id));
+  const activeUnlimitedTableIds = new Set((tablesQuery.data ?? [])
+    .filter((table) => activeUnlimitedRootIds.has(table.linked_to_table_id ?? table.id))
+    .map((table) => table.id));
   const compatibilityForCart = (product: PosProduct, cartType: "ala_carte" | "unlimited") =>
     cartType === "ala_carte"
       ? product.cart_compatibility.a_la_carte
@@ -570,6 +589,15 @@ export default function DiningService({
     },
     onSuccess: async (result, action) => {
       await refreshQueries();
+      if (action.url === "/api/pos/dining/tables") {
+        setAddTableOpen(false);
+        setNewTableCapacity("2");
+      }
+      if (action.url.endsWith("/combine")) {
+        setDraggingTableId(null);
+        setDropTargetTableId(null);
+        toast("Tables combined.");
+      }
       if (action.url.endsWith("/checkout")) {
         if (result.transaction) setCompletedTransaction(result.transaction);
         setSelectedSessionId("");
@@ -695,6 +723,39 @@ export default function DiningService({
       }
     }
     runMutation.mutate({ method, url, body });
+  }
+
+  function canDragTable(table: DiningTable) {
+    return getTableBoardStatus(table, reservationsByTableNumber.get(table.table_number)) === "available"
+      && !table.linked_to_table_id
+      && (table.combined_table_numbers?.length ?? 1) === 1;
+  }
+
+  function canAcceptTableDrop(table: DiningTable) {
+    const status = getTableBoardStatus(table, reservationsByTableNumber.get(table.table_number));
+    return !table.linked_to_table_id && (status === "available" || status === "occupied");
+  }
+
+  function handleTableDragStart(event: DragEvent<HTMLElement>, table: DiningTable) {
+    event.dataTransfer.effectAllowed = "move";
+    event.dataTransfer.setData("text/plain", table.id);
+    setDraggingTableId(table.id);
+  }
+
+  function handleTableDragOver(event: DragEvent<HTMLElement>, table: DiningTable) {
+    if (!draggingTableId || draggingTableId === table.id || !canAcceptTableDrop(table)) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "move";
+    setDropTargetTableId(table.id);
+  }
+
+  function handleTableDrop(event: DragEvent<HTMLElement>, table: DiningTable) {
+    event.preventDefault();
+    const sourceTableId = event.dataTransfer.getData("text/plain") || draggingTableId;
+    if (!sourceTableId || sourceTableId === table.id || !canAcceptTableDrop(table)) return;
+    runAction("post", `/api/pos/dining/tables/${encodeURIComponent(sourceTableId)}/combine`, {
+      targetTableId: table.id
+    });
   }
 
   function resetDraftForSessionChange() {
@@ -929,8 +990,9 @@ export default function DiningService({
             {embedded && !boardOnly && !reservationOnly && onBackToBoard && (
               <ActionButton tone="muted" onClick={onBackToBoard}>Back to table board</ActionButton>
             )}
-            {boardOnly && !embedded && <ActionButton tone="muted" className="min-h-8 px-2 text-xs" onClick={() => setManageTablesOpen(true)}>Manage Tables</ActionButton>}
-            {!embedded && !boardOnly && !reservationOnly && <ActionButton tone="muted" onClick={() => setManageTablesOpen(true)}>Manage tables</ActionButton>}
+            {isAdmin && (boardOnly || (!embedded && !reservationOnly)) && (
+              <ActionButton tone="muted" onClick={() => setAddTableOpen(true)}>Add table</ActionButton>
+            )}
           </div>
         </header>
         {boardOnly && (
@@ -955,92 +1017,132 @@ export default function DiningService({
             {tablesQuery.isLoading ? (
               <p className="text-sm text-slate-600">Loading tables...</p>
             ) : (
-              <div className="pos-table-grid grid gap-4">
-                {(tablesQuery.data ?? []).map((table) => {
-                  const status = normalizeTableStatus(table.status);
-                  const reservation = reservationsByTableNumber.get(table.table_number);
-                  const held = Boolean(reservation && ["upcoming", "late"].includes(reservation.state));
-                  const state = table.linked_to_table_id || (status !== "available" && status !== "occupied")
-                    ? "unavailable"
-                    : table.active_session || status === "occupied"
-                      ? "occupied"
-                      : held ? "reserved" : "free";
-                  const heldForSelectedReservation = reservation?.id === selectedReservationId;
-                  const canSelect = boardPurpose === "walk_in"
-                    ? state === "free"
-                    : boardPurpose === "reservation"
-                      ? state === "free" || (state === "reserved" && heldForSelectedReservation)
-                      : state === "occupied" && Boolean(table.active_session);
-                  const reservationTableSelected = reservationTableSelection.includes(table.id);
-                  const stateClass = state === "free"
-                    ? "border-emerald-300 bg-emerald-50 text-emerald-950"
-                    : state === "occupied"
-                      ? "border-red-300 bg-red-50 text-red-950"
-                      : state === "reserved"
-                        ? "border-amber-300 bg-amber-50 text-amber-950"
-                        : "border-slate-300 bg-slate-100 text-slate-800";
-                  const label = state[0].toUpperCase() + state.slice(1);
-                  const contents = (
-                    <>
-                      {reservationTableSelected && <span className="pos-table-check"><Check aria-hidden="true" /></span>}
-                      <span className="text-xl font-bold">Table {table.table_number}</span>
-                      <span className="text-sm">{table.capacity} seats</span>
-                      <span className="pos-table-status-label mt-2 text-sm font-semibold">{label}</span>
-                      {table.active_session && (
-                        <span className="mt-2 grid gap-1 text-xs">
-                          <span>Order ID {table.active_session.display_order_id ?? "—"}</span>
-                          <span>{reservation?.customer_name ? `Booked · ${reservation.customer_name}` : "Walk-in"} · {getTableOrderTypeLabel(table.active_session)}</span>
-                        </span>
+              <div className="pos-table-status-layout">
+                {tableBoardSections.map((section, sectionIndex) => (
+                  <section
+                    key={section.status}
+                    aria-label={`${section.title} tables`}
+                    className={`pos-table-status-section ${sectionIndex < 2 ? "is-primary" : ""}`}
+                  >
+                    <header className="pos-table-status-heading">
+                      <h2>{section.title}</h2>
+                      <span>{section.tables.length}</span>
+                    </header>
+                    <div className="pos-table-grid">
+                      {section.tables.map((table) => {
+                        const state = section.status;
+                        const reservation = reservationsByTableNumber.get(table.table_number);
+                        const heldForSelectedReservation = reservation?.id === selectedReservationId;
+                        const isCombinedTable = (table.combined_table_numbers?.length ?? 1) > 1;
+                        const canSelect = boardPurpose === "walk_in"
+                          ? state === "available"
+                          : boardPurpose === "reservation"
+                            ? !isCombinedTable && (
+                              state === "available" || (state === "reserved" && heldForSelectedReservation)
+                            )
+                            : state === "occupied" && Boolean(table.active_session);
+                        const reservationTableSelected = reservationTableSelection.includes(table.id);
+                        const stateClass = state === "available"
+                          ? "border-emerald-300 bg-emerald-50 text-emerald-950"
+                          : state === "occupied"
+                            ? "border-red-300 bg-red-50 text-red-950"
+                            : state === "reserved"
+                              ? "border-amber-300 bg-amber-50 text-amber-950"
+                              : "border-slate-300 bg-slate-100 text-slate-800";
+                        const label = state[0].toUpperCase() + state.slice(1);
+                        const groupNumbers = table.combined_table_numbers?.length
+                          ? table.combined_table_numbers
+                          : [table.table_number];
+                        const title = groupNumbers.length > 1
+                          ? `Tables ${groupNumbers.join(" + ")}`
+                          : `Table ${table.table_number}`;
+                        const contents = (
+                          <>
+                            {reservationTableSelected && <span className="pos-table-check"><Check aria-hidden="true" /></span>}
+                            <span className="text-xl font-bold">{title}</span>
+                            <span className="text-sm">
+                              {table.combined_capacity ?? table.capacity} seats{groupNumbers.length > 1 ? " combined" : ""}
+                            </span>
+                            <span className="pos-table-status-label mt-2 text-sm font-semibold">{label}</span>
+                            {table.active_session && (
+                              <span className="mt-2 grid gap-1 text-xs">
+                                <span>Order ID {table.active_session.display_order_id ?? "—"}</span>
+                                <span>{reservation?.customer_name ? `Booked · ${reservation.customer_name}` : "Walk-in"} · {getTableOrderTypeLabel(table.active_session)}</span>
+                              </span>
+                            )}
+                            {boardPurpose === "reservation" && heldForSelectedReservation && (
+                              <span className="mt-2 text-xs font-semibold">Currently held for this booking</span>
+                            )}
+                            {boardPurpose === "reservation" && isCombinedTable && (
+                              <span className="mt-2 text-xs font-semibold">Combined tables are available for walk-ins.</span>
+                            )}
+                          </>
+                        );
+                        const dragProps = {
+                          draggable: canDragTable(table),
+                          onDragStart: (event: DragEvent<HTMLElement>) => handleTableDragStart(event, table),
+                          onDragEnd: () => {
+                            setDraggingTableId(null);
+                            setDropTargetTableId(null);
+                          },
+                          onDragOver: (event: DragEvent<HTMLElement>) => handleTableDragOver(event, table),
+                          onDragLeave: () => setDropTargetTableId((current) => current === table.id ? null : current),
+                          onDrop: (event: DragEvent<HTMLElement>) => handleTableDrop(event, table),
+                          className: `pos-table-card ${dropTargetTableId === table.id ? "is-drop-target" : ""}`
+                        };
+                        return canSelect ? (
+                          <button
+                            key={table.id}
+                            {...dragProps}
+                            type="button"
+                            aria-label={`${boardPurpose === "reservation" ? "Choose" : "Select"} Table ${table.table_number}, ${label}`}
+                            aria-pressed={boardPurpose === "reservation" ? reservationTableSelected : undefined}
+                            className={`${dragProps.className} is-selectable grid min-h-20 place-items-center rounded-lg border px-2 py-2 transition ${stateClass} ${reservationTableSelected ? "is-selected" : ""}`}
+                            onClick={() => {
+                              if (boardPurpose === "reservation") {
+                                const nextSelection = reservationTableSelection.includes(table.id)
+                                  ? reservationTableSelection.filter((id) => id !== table.id)
+                                  : [...reservationTableSelection, table.id];
+                                setReservationTableSelection(nextSelection);
+                                onReservationTableSelectionChange?.(
+                                  nextSelection
+                                    .map((id) => tablesQuery.data?.find((candidate) => candidate.id === id))
+                                    .filter((candidate): candidate is DiningTable => Boolean(candidate))
+                                    .sort((left, right) => left.table_number - right.table_number)
+                                    .map((candidate) => ({
+                                      tableId: candidate.id,
+                                      tableNumber: candidate.table_number,
+                                      capacity: candidate.capacity
+                                    }))
+                                );
+                                return;
+                              }
+                              onTableSelected?.({
+                                tableId: table.id,
+                                tableNumber: table.table_number,
+                                sessionId: table.active_session?.id ?? null
+                              });
+                            }}
+                          >
+                            {contents}
+                          </button>
+                        ) : (
+                          <article
+                            key={table.id}
+                            {...dragProps}
+                            aria-label={`Table ${table.table_number}, ${label}`}
+                            className={`${dragProps.className} grid min-h-20 place-items-center rounded-lg border px-2 py-2 ${stateClass}`}
+                          >
+                            {contents}
+                          </article>
+                        );
+                      })}
+                      {section.tables.length === 0 && (
+                        <p className="rounded border border-dashed p-4 text-sm text-slate-500">No tables.</p>
                       )}
-                      {boardPurpose === "reservation" && heldForSelectedReservation && (
-                        <span className="mt-2 text-xs font-semibold">Currently held for this booking</span>
-                      )}
-                    </>
-                  );
-                  return canSelect ? (
-                    <button
-                      key={table.id}
-                      type="button"
-                      aria-label={`${boardPurpose === "reservation" ? "Choose" : "Select"} Table ${table.table_number}, ${label}`}
-                      aria-pressed={boardPurpose === "reservation" ? reservationTableSelected : undefined}
-                      className={`pos-table-card is-selectable grid min-h-20 place-items-center rounded-lg border px-2 py-2 transition ${stateClass} ${reservationTableSelected ? "is-selected" : ""}`}
-                      onClick={() => {
-                        if (boardPurpose === "reservation") {
-                          const nextSelection = reservationTableSelection.includes(table.id)
-                            ? reservationTableSelection.filter((id) => id !== table.id)
-                            : [...reservationTableSelection, table.id];
-                          setReservationTableSelection(nextSelection);
-                          onReservationTableSelectionChange?.(
-                            nextSelection
-                              .map((id) => tablesQuery.data?.find((candidate) => candidate.id === id))
-                              .filter((candidate): candidate is DiningTable => Boolean(candidate))
-                              .sort((left, right) => left.table_number - right.table_number)
-                              .map(({ id, table_number, capacity }) => ({
-                                tableId: id,
-                                tableNumber: table_number,
-                                capacity
-                              }))
-                          );
-                          return;
-                        }
-                        onTableSelected?.({
-                          tableId: table.id,
-                          tableNumber: table.table_number,
-                          sessionId: table.active_session?.id ?? null
-                        });
-                      }}
-                    >
-                      {contents}
-                    </button>
-                  ) : (
-                    <article key={table.id} aria-label={`Table ${table.table_number}, ${label}`} className={`pos-table-card grid min-h-20 place-items-center rounded-lg border px-2 py-2 ${stateClass}`}>
-                      {contents}
-                    </article>
-                  );
-                })}
-                {(tablesQuery.data ?? []).length === 0 && (
-                  <p className="rounded border border-dashed p-5 text-sm text-slate-500">No tables are configured.</p>
-                )}
+                    </div>
+                  </section>
+                ))}
               </div>
             )}
             {boardOnly && embedded && (
@@ -1081,7 +1183,6 @@ export default function DiningService({
                     </p>
                   )}
                 </div>
-                <ActionButton tone="muted" className="pos-table-manage-action" onClick={() => setManageTablesOpen(true)}>Manage Tables</ActionButton>
                 {boardActionLabel && onBoardAction && (
                   <ActionButton className="pos-primary-action" disabled={boardActionDisabled} onClick={onBoardAction}>
                     {boardActionLabel}
@@ -1279,85 +1380,90 @@ export default function DiningService({
                   <h2 className="text-lg font-bold">Table board</h2>
                   <p className="text-xs text-slate-500">Choose a free table for a walk-in. Reservations hold their assigned tables.</p>
                 </div>
-                <div className="flex flex-wrap gap-2 text-xs font-semibold">
-                  <span className="rounded bg-emerald-100 px-2 py-1 text-emerald-900">Free</span>
-                  <span className="rounded bg-red-100 px-2 py-1 text-red-900">Occupied</span>
-                  <span className="rounded bg-amber-100 px-2 py-1 text-amber-900">Reserved / held</span>
-                  <span className="rounded bg-slate-200 px-2 py-1 text-slate-800">Unavailable</span>
-                </div>
               </div>
-              <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-                {(tablesQuery.data ?? []).map((table) => {
-                  const status = normalizeTableStatus(table.status);
-                  const linkedTable = (tablesQuery.data ?? []).find((candidate) => candidate.id === table.linked_to_table_id);
-                  const reservation = reservationsByTableNumber.get(table.table_number);
-                  const isHeld = Boolean(reservation && ["upcoming", "late"].includes(reservation.state));
-                  const isOccupied = Boolean(table.active_session) || status === "occupied";
-                  const state = table.linked_to_table_id || (status !== "available" && status !== "occupied")
-                    ? "unavailable"
-                    : isOccupied
-                      ? "occupied"
-                      : isHeld
-                        ? "reserved"
-                        : "free";
-                  const stateStyle = state === "free"
-                    ? "border-emerald-300 bg-emerald-50 text-emerald-950"
-                    : state === "occupied"
-                      ? "border-red-300 bg-red-50 text-red-950"
-                      : state === "reserved"
-                        ? "border-amber-300 bg-amber-50 text-amber-950"
-                        : "border-slate-300 bg-slate-100 text-slate-800";
-                  const stateLabel = state === "reserved"
-                    ? "Reserved / held"
-                    : state === "free"
-                      ? "Free"
-                      : state === "occupied"
-                        ? "Occupied"
-                        : table.linked_to_table_id
-                          ? `Unavailable · linked to Table ${linkedTable?.table_number ?? "—"}`
-                          : "Unavailable";
-
-                  return (
-                    <article key={table.id} className={`rounded-lg border p-3 ${stateStyle}`}>
-                      <div className="flex items-start justify-between gap-2">
-                        <div>
-                          <h3 className="font-bold">
-                            Table {table.table_number}
-                            {reservation?.temporary_table_numbers.includes(table.table_number) && (
-                              <span className="ml-2 rounded bg-slate-800 px-1.5 py-0.5 text-xs text-white">Temp</span>
-                            )}
-                          </h3>
-                          <p className="text-sm">{table.capacity} seats · {stateLabel}</p>
-                          {reservation && (
-                            <p className="mt-1 text-xs">
-                              {reservation.customer_name} · {reservation.time} · {reservation.state === "late" ? "Late" : reservation.state === "arrived" ? "Arrived" : "Upcoming"}
-                            </p>
-                          )}
-                          {table.active_session && (
-                            <div className="mt-2 flex flex-wrap gap-1.5 text-xs font-semibold">
-                              <span className="rounded bg-slate-800 px-2 py-1 text-white">
-                                Order ID {table.active_session.display_order_id ?? "—"}
-                              </span>
-                              <span className="rounded bg-blue-100 px-2 py-1 text-blue-900">
-                                {reservation?.customer_name ? `Booked · ${reservation.customer_name}` : "Walk-in"}
-                              </span>
-                              <span className="rounded bg-violet-100 px-2 py-1 text-violet-900">
-                                {getTableOrderTypeLabel(table.active_session)}
-                              </span>
+              <div className="pos-table-status-layout">
+                {tableBoardSections.map((section, sectionIndex) => (
+                  <section
+                    key={section.status}
+                    aria-label={`${section.title} tables`}
+                    className={`pos-table-status-section ${sectionIndex < 2 ? "is-primary" : ""}`}
+                  >
+                    <header className="pos-table-status-heading">
+                      <h3>{section.title}</h3>
+                      <span>{section.tables.length}</span>
+                    </header>
+                    <div className="pos-table-grid">
+                      {section.tables.map((table) => {
+                        const reservation = reservationsByTableNumber.get(table.table_number);
+                        const groupNumbers = table.combined_table_numbers?.length
+                          ? table.combined_table_numbers
+                          : [table.table_number];
+                        const stateStyle = section.status === "available"
+                          ? "border-emerald-300 bg-emerald-50 text-emerald-950"
+                          : section.status === "occupied"
+                            ? "border-red-300 bg-red-50 text-red-950"
+                            : section.status === "reserved"
+                              ? "border-amber-300 bg-amber-50 text-amber-950"
+                              : "border-slate-300 bg-slate-100 text-slate-800";
+                        return (
+                          <article
+                            key={table.id}
+                            aria-label={`Table ${table.table_number}, ${section.title}`}
+                            draggable={canDragTable(table)}
+                            onDragStart={(event) => handleTableDragStart(event, table)}
+                            onDragEnd={() => {
+                              setDraggingTableId(null);
+                              setDropTargetTableId(null);
+                            }}
+                            onDragOver={(event) => handleTableDragOver(event, table)}
+                            onDragLeave={() => setDropTargetTableId((current) => current === table.id ? null : current)}
+                            onDrop={(event) => handleTableDrop(event, table)}
+                            className={`rounded-lg border p-3 ${stateStyle} ${dropTargetTableId === table.id ? "is-drop-target" : ""}`}
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div>
+                                <h4 className="font-bold">
+                                  {groupNumbers.length > 1 ? `Tables ${groupNumbers.join(" + ")}` : `Table ${table.table_number}`}
+                                  {reservation?.temporary_table_numbers.includes(table.table_number) && (
+                                    <span className="ml-2 rounded bg-slate-800 px-1.5 py-0.5 text-xs text-white">Temp</span>
+                                  )}
+                                </h4>
+                                <p className="text-sm">
+                                  {table.combined_capacity ?? table.capacity} seats · {section.title}
+                                </p>
+                                {reservation && (
+                                  <p className="mt-1 text-xs">
+                                    {reservation.customer_name} · {reservation.time} · {reservation.state === "late" ? "Late" : reservation.state === "arrived" ? "Arrived" : "Upcoming"}
+                                  </p>
+                                )}
+                                {table.active_session && (
+                                  <div className="mt-2 flex flex-wrap gap-1.5 text-xs font-semibold">
+                                    <span className="rounded bg-slate-800 px-2 py-1 text-white">
+                                      Order ID {table.active_session.display_order_id ?? "—"}
+                                    </span>
+                                    <span className="rounded bg-blue-100 px-2 py-1 text-blue-900">
+                                      {reservation?.customer_name ? `Booked · ${reservation.customer_name}` : "Walk-in"}
+                                    </span>
+                                    <span className="rounded bg-violet-100 px-2 py-1 text-violet-900">
+                                      {getTableOrderTypeLabel(table.active_session)}
+                                    </span>
+                                  </div>
+                                )}
+                              </div>
+                              {activeUnlimitedTableIds.has(table.id) && (
+                                <span className="whitespace-nowrap rounded bg-violet-800 px-2 py-1 text-xs font-bold text-white">Unlimited running</span>
+                              )}
                             </div>
-                          )}
-                        </div>
-                        {activeUnlimitedTableIds.has(table.id) && (
-                          <span className="whitespace-nowrap rounded bg-violet-800 px-2 py-1 text-xs font-bold text-white">Unlimited running</span>
-                        )}
-                      </div>
-                    </article>
-                  );
-                })}
-                {!tablesQuery.isLoading && (tablesQuery.data ?? []).length === 0 && (
-                      <p className="rounded border border-dashed p-5 text-sm text-slate-500 sm:col-span-2 xl:col-span-3">No active tables are configured.</p>
-                    )}
-                  </div>
+                          </article>
+                        );
+                      })}
+                      {section.tables.length === 0 && (
+                        <p className="rounded border border-dashed p-4 text-sm text-slate-500">No tables.</p>
+                      )}
+                    </div>
+                  </section>
+                ))}
+              </div>
                 </section>
                 )}
                 {!session ? (
@@ -1411,8 +1517,21 @@ export default function DiningService({
                         <div className="flex flex-wrap items-center gap-2 rounded bg-amber-50 p-2 text-sm">
                           <span>
                             {activeUnlimited.pax_count} covers × {money(Number(activeUnlimited.price_per_pax))} ·
-                            {activeUnlimited.first_round_at ? ` started ${formatTime(activeUnlimited.first_round_at)} · ends ${formatTime(activeUnlimited.ends_at)}` : ` timer starts when the first legacy ticket is served · ends ${formatTime(activeUnlimited.ends_at)}`}
+                            {activeUnlimited.first_round_at ? ` started ${formatTime(activeUnlimited.first_round_at)} · ends ${formatTime(activeUnlimited.ends_at)}` : " timer not started"}
                           </span>
+                          {!activeUnlimited.first_round_at && (
+                            <ActionButton
+                              tone="muted"
+                              disabled={runMutation.isPending || unlimitedSettingsQuery.isLoading || unlimitedSettingsQuery.isError}
+                              onClick={() => runAction(
+                                "post",
+                                `/api/pos/dining/sessions/${session.id}/unlimited-sessions`,
+                                { paxCount: activeUnlimited.pax_count }
+                              )}
+                            >
+                              Start timer
+                            </ActionButton>
+                          )}
                           <UnlimitedTimer
                             firstRoundAt={activeUnlimited.first_round_at}
                             endsAt={activeUnlimited.ends_at}
@@ -1617,183 +1736,42 @@ export default function DiningService({
         </>
         )}
         <Dialog
-          open={manageTablesOpen}
-          title="Manage tables"
-          onClose={() => setManageTablesOpen(false)}
-          panelClassName="max-w-4xl"
+          open={addTableOpen}
+          title="Add table"
+          onClose={() => setAddTableOpen(false)}
         >
-          <div className="space-y-5">
-            {isAdmin && (
-              <form
-                className="flex flex-wrap items-end gap-3 rounded-lg border border-slate-200 p-3"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  runAction("post", "/api/pos/dining/tables", { capacity: Number(newTableCapacity) });
-                }}
+          <form
+            className="grid gap-4"
+            onSubmit={(event) => {
+              event.preventDefault();
+              runAction("post", "/api/pos/dining/tables", { capacity: Number(newTableCapacity) });
+            }}
+          >
+            <label className="grid gap-1 text-sm font-semibold text-slate-700">
+              Seats
+              <input
+                aria-label="New table seats"
+                className="h-10 rounded border border-slate-300 px-3"
+                type="number"
+                min={1}
+                max={100}
+                step={1}
+                required
+                value={newTableCapacity}
+                onChange={(event) => setNewTableCapacity(event.target.value)}
+              />
+            </label>
+            <p className="text-xs text-slate-500">A table number will be assigned automatically.</p>
+            <div className="flex justify-end gap-2">
+              <ActionButton type="button" tone="muted" onClick={() => setAddTableOpen(false)}>Cancel</ActionButton>
+              <ActionButton
+                type="submit"
+                disabled={runMutation.isPending || !Number.isInteger(Number(newTableCapacity)) || Number(newTableCapacity) < 1 || Number(newTableCapacity) > 100}
               >
-                <label className="grid gap-1 text-sm font-semibold text-slate-700">
-                  New table seats
-                  <input
-                    className="h-10 w-28 rounded border border-slate-300 px-3"
-                    type="number"
-                    min={1}
-                    max={100}
-                    value={newTableCapacity}
-                    onChange={(event) => setNewTableCapacity(event.target.value)}
-                  />
-                </label>
-                <ActionButton type="submit" disabled={runMutation.isPending || !newTableCapacity}>Add table</ActionButton>
-                <p className="text-xs text-slate-500">The next unused table number is assigned automatically; archived numbers are never reused.</p>
-              </form>
-            )}
-
-            <div className="space-y-3">
-              {(tablesQuery.data ?? []).map((table) => {
-                const status = normalizeTableStatus(table.status);
-                const linkTarget = (tablesQuery.data ?? []).find((candidate) => candidate.id === table.linked_to_table_id);
-                const hasSession = Boolean(table.active_session);
-                const linked = Boolean(table.linked_to_table_id);
-                const reason = tableReasons[table.id] ?? table.unavailable_reason ?? "";
-                const linkTargetId = linkTargets[table.id] ?? "";
-                const canEditSeats = isAdmin && !hasSession && status !== "occupied" && !linked;
-                const canChangeAvailability = !hasSession && status !== "occupied" && !linked && (status === "available" || status === "unavailable");
-
-                return (
-                  <article key={table.id} className="space-y-3 rounded-lg border border-slate-200 p-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <h3 className="font-bold text-slate-900">Table {table.table_number} · {table.capacity} seats</h3>
-                        <p className="text-xs font-semibold uppercase text-slate-500">{status}</p>
-                      </div>
-                      {linked && (
-                        <p className="text-sm text-amber-800">
-                          Linked to Table {linkTarget?.table_number ?? "—"}; it becomes available at that table's checkout.
-                        </p>
-                      )}
-                      {status === "occupied" && <p className="text-sm text-slate-600">Occupied tables are released at checkout.</p>}
-                    </div>
-
-                    <div className="flex flex-wrap items-end gap-2">
-                      {isAdmin && (
-                        <>
-                          <label className="grid gap-1 text-xs font-semibold text-slate-600">
-                            Seats
-                            <input
-                              className="h-9 w-24 rounded border border-slate-300 px-2 text-sm"
-                              type="number"
-                              min={1}
-                              max={100}
-                              disabled={!canEditSeats}
-                              value={seatDrafts[table.id] ?? String(table.capacity)}
-                              onChange={(event) => setSeatDrafts((current) => ({ ...current, [table.id]: event.target.value }))}
-                            />
-                          </label>
-                          <ActionButton
-                            tone="muted"
-                            disabled={!canEditSeats || runMutation.isPending || Number(seatDrafts[table.id] ?? table.capacity) === table.capacity}
-                            onClick={() => runAction("patch", `/api/pos/dining/tables/${table.id}/seats`, {
-                              capacity: Number(seatDrafts[table.id] ?? table.capacity)
-                            })}
-                          >
-                            Save seats
-                          </ActionButton>
-                        </>
-                      )}
-
-                      {canChangeAvailability && (
-                        <>
-                          <label className="grid min-w-48 flex-1 gap-1 text-xs font-semibold text-slate-600">
-                            Reason (optional)
-                            <input
-                              className="h-9 rounded border border-slate-300 px-2 text-sm"
-                              maxLength={120}
-                              placeholder="For example, broken"
-                              value={reason}
-                              onChange={(event) => setTableReasons((current) => ({ ...current, [table.id]: event.target.value }))}
-                            />
-                          </label>
-                          <label className="grid min-w-52 gap-1 text-xs font-semibold text-slate-600">
-                            Link to existing table (seated customer)
-                            <select
-                              className="h-9 rounded border border-slate-300 px-2 text-sm"
-                              value={linkTargetId}
-                              onChange={(event) => setLinkTargets((current) => ({ ...current, [table.id]: event.target.value }))}
-                            >
-                              <option value="">No link</option>
-                              {seatedTables.filter((candidate) => candidate.id !== table.id).map((candidate) => (
-                                <option key={candidate.id} value={candidate.id}>
-                                  Table {candidate.table_number} · {candidate.active_session?.guests.length ?? 0} guests
-                                </option>
-                              ))}
-                            </select>
-                          </label>
-                          {status === "available" && (
-                            <ActionButton
-                              tone="muted"
-                              disabled={runMutation.isPending}
-                              onClick={() => runAction("patch", `/api/pos/dining/tables/${table.id}/availability`, {
-                                status: "unavailable",
-                                reason,
-                                linkToTableId: linkTargetId || null
-                              })}
-                            >
-                              {linkTargetId ? "Mark unavailable & link" : "Mark unavailable"}
-                            </ActionButton>
-                          )}
-                          {status === "unavailable" && (
-                            <>
-                              <ActionButton
-                                tone="muted"
-                                disabled={runMutation.isPending}
-                                onClick={() => runAction("patch", `/api/pos/dining/tables/${table.id}/availability`, {
-                                  status: "available"
-                                })}
-                              >
-                                Mark available
-                              </ActionButton>
-                              {linkTargetId && (
-                                <ActionButton
-                                  tone="muted"
-                                  disabled={runMutation.isPending}
-                                  onClick={() => runAction("patch", `/api/pos/dining/tables/${table.id}/availability`, {
-                                    status: "unavailable",
-                                    reason,
-                                    linkToTableId: linkTargetId
-                                  })}
-                                >
-                                  Link to seated table
-                                </ActionButton>
-                              )}
-                            </>
-                          )}
-                        </>
-                      )}
-
-                      {isAdmin && (
-                        <ActionButton
-                          tone="muted"
-                          disabled={hasSession || status === "occupied" || linked || runMutation.isPending}
-                          onClick={() => {
-                            if (window.confirm(`Archive Table ${table.table_number}? It will disappear from the POS board, but its history will remain.`)) {
-                              runAction("post", `/api/pos/dining/tables/${table.id}/archive`);
-                            }
-                          }}
-                        >
-                          Archive
-                        </ActionButton>
-                      )}
-                    </div>
-                    {table.unavailable_reason && !tableReasons[table.id] && (
-                      <p className="text-xs text-slate-500">Current note: {table.unavailable_reason}</p>
-                    )}
-                  </article>
-                );
-              })}
-              {!tablesQuery.isLoading && (tablesQuery.data ?? []).length === 0 && (
-                <p className="rounded border border-dashed border-slate-300 p-5 text-center text-sm text-slate-500">No live tables.</p>
-              )}
+                {runMutation.isPending ? "Adding..." : "Add table"}
+              </ActionButton>
             </div>
-          </div>
+          </form>
         </Dialog>
       </div>
     </MainContainer>

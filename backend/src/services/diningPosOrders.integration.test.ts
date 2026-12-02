@@ -948,7 +948,7 @@ test("atomic confirmation commits onto an already active table session", async (
   assert.deepEqual(await readStock(fixture), { onHand: 16, batchRemaining: 16 });
 });
 
-test("atomic Unlimited confirmation starts one timed package with the confirmed headcount", async (t) => {
+test("atomic Unlimited confirmation creates one pending package without starting its timer", async (t) => {
   if (!(await databaseAllowsCommittedOrders())) {
     t.skip("The committed-order database rule is not deployed on this restored copy.");
     return;
@@ -976,8 +976,13 @@ test("atomic Unlimited confirmation starts one timed package with the confirmed 
   assert.equal(unlimited.status, "active");
   assert.equal(unlimited.pax_count, 3);
   assert.equal(Number(unlimited.price_per_pax), Number(settings.price_per_person));
-  assert.ok(unlimited.first_round_at);
-  assert.equal(unlimited.ends_at.getTime() - unlimited.first_round_at!.getTime(), settings.time_limit_minutes * 60_000);
+  assert.equal(unlimited.first_round_at, null);
+  const firstRound = await prisma.unlimitedRound.findFirstOrThrow({
+    where: { session_id: unlimited.id },
+    orderBy: { round_number: "asc" }
+  });
+  assert.equal(firstRound.round_number, 1);
+  assert.equal(firstRound.pax_count, 3);
   const committed = await prisma.diningOrder.findUniqueOrThrow({
     where: { idempotency_key: body.idempotencyKey },
     select: { dining_session_id: true }

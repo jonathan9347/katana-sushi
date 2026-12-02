@@ -38,7 +38,7 @@ export type BillSlipData = {
   table_number: number;
   a_la_carte_lines: Array<{ name: string; quantity: number; total_price: number }>;
   unlimited_order_lines: Array<{ name: string; quantity: number; total_price: number }>;
-  unlimited_lines: Array<{ quantity: number; unit_price: number; total_price: number }>;
+  unlimited_lines: Array<{ name: string; quantity: number; unit_price: number; total_price: number }>;
   leftover_lines: Array<{ name: string; quantity: number; total: number }>;
   subtotal: number;
   unlimited_amount: number;
@@ -206,7 +206,7 @@ export function renderBillSlip(preview: BillSlipData, options: TemplateOptions =
       ? section("ADD-ONS", preview.unlimited_order_lines.map((item) => itemRow(item.quantity, item.name, item.total_price)).join(""))
       : "",
     preview.unlimited_lines.length > 0
-      ? section("UNLIMITED", `${preview.unlimited_lines.map((item) => itemRow(item.quantity, "Unlimited package", item.total_price)).join("")}${row("Unlimited subtotal", formatCurrency(preview.unlimited_amount), false, true)}`)
+      ? section("UNLIMITED", `${preview.unlimited_lines.map((item) => itemRow(item.quantity, `${item.name} @ ${formatCurrency(item.unit_price)}`, item.total_price)).join("")}${row("Unlimited subtotal", formatCurrency(preview.unlimited_amount), false, true)}`)
       : "",
     preview.leftover_lines.length > 0
       ? section("LEFTOVER FEES", preview.leftover_lines.map((item) => itemRow(item.quantity, item.name, item.total)).join(""))
