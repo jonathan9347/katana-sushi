@@ -30,7 +30,8 @@ import {
   getActiveCateringReservationQuantity,
   lockMaterialForUpdate,
   recordReservationMovement,
-  InventoryError
+  InventoryError,
+  validateInventoryQuantity
 } from "../services/inventory.service";
 
 const router = express.Router();
@@ -1337,18 +1338,23 @@ router.post(
         select: { id: true }
       });
       const reservationHold = await hasReservationHold(tx, tableIds, combination.id);
-      const activeOrder = await tx.diningOrder.findFirst({
+      const openOrder = await tx.diningOrder.findFirst({
         where: {
-          dining_session: { table_id: { in: tableIds } },
-          status: { not: "cancelled" }
+          dining_session: { table_id: { in: tableIds }, status: "active" },
+          status: { in: [...OPEN_DINING_ORDER_STATUSES] }
         },
-        select: { id: true }
+        select: { status: true, dining_session: { select: { status: true } } }
       });
       assertCanUncombineTable({
         ...getManagedTableState(current),
         has_active_session: Boolean(activeSession),
         has_reservation_hold: reservationHold,
-        has_active_order: Boolean(activeOrder)
+        has_open_order: openOrder
+          ? isOpenUnpaidDiningOrder({
+              status: openOrder.status,
+              session_status: openOrder.dining_session.status
+            })
+          : false
       });
 
       await tx.tableCombination.update({
