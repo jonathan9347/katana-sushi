@@ -100,12 +100,15 @@ type PosDiningSession = {
   table: { table_number: number };
   guests: Array<{ id: string }>;
   orders: Array<{
+    id: string;
+    order_number?: string;
     status: string;
     order_type: string;
     items: Array<{
       id: string;
       name_snapshot: string;
       quantity: number;
+      unit_price: number | string;
       total_price: number | string;
     }>;
   }>;
@@ -346,6 +349,9 @@ export default function PosPage() {
   const aLaCarteSessionItems = activeSession?.orders
     .filter((order) => order.order_type === "ala_carte" && order.status !== "cancelled")
     .flatMap((order) => order.items) ?? [];
+  const existingTableOrders = activeSession?.unlimited_sessions.length === 0
+    ? activeSession.orders.filter((order) => order.order_type === "ala_carte")
+    : [];
   const cartKey: PosCartKey = isDineIn
     ? "dine_in_ala_carte"
     : "takeout";
@@ -1375,6 +1381,7 @@ export default function PosPage() {
           productsLoading={productsQuery.isLoading}
           productsError={productsQuery.isError}
           items={isPickupCustomer ? [] : items}
+          existingTableOrders={customerType === "existing_table" ? existingTableOrders : []}
           pickupOrder={selectedPickupOrder}
           unlimitedPricePerPerson={unlimitedSettingsQuery.data?.price_per_person ?? null}
           activeUnlimitedPaxCount={activeUnlimitedSession?.pax_count ?? null}

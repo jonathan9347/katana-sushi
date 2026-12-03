@@ -42,6 +42,18 @@ type Props = {
   activeUnlimitedPaxCount?: number | null;
   activeUnlimitedPricePerPerson?: number | null;
   unlimitedMenuScope: string | null;
+  existingTableOrders?: Array<{
+    id: string;
+    order_number?: string;
+    status: string;
+    items: Array<{
+      id: string;
+      name_snapshot: string;
+      quantity: number;
+      unit_price: number | string;
+      total_price: number | string;
+    }>;
+  }>;
   products: PosProduct[];
   productsLoading: boolean;
   productsError: boolean;
@@ -129,6 +141,7 @@ export default function PosOrderBuilder({
   activeUnlimitedPaxCount = null,
   activeUnlimitedPricePerPerson = null,
   unlimitedMenuScope,
+  existingTableOrders = [],
   products,
   productsLoading,
   productsError,
@@ -185,13 +198,21 @@ export default function PosOrderBuilder({
   const isDineIn = cartKey !== "takeout";
   const isSelectingExistingTable = customerType === "existing_table" && !selectionSummary;
   const itemSubtotal = items.reduce((sum, item) => sum + getCartPrice(item, cartKey) * item.quantity, 0);
+  const existingTableSubtotal = existingTableOrders
+    .filter((order) => order.status === "committed" || order.status === "released")
+    .flatMap((order) => order.items)
+    .reduce((sum, item) => sum + Number(item.total_price), 0);
   const hasUnlimitedItems = items.some((item) => item.diningOrderType === "unlimited");
   const packagePaxCount = activeUnlimitedPaxCount ?? headcount;
   const packagePricePerPerson = activeUnlimitedPricePerPerson ?? unlimitedPricePerPerson;
   const unlimitedPackageEstimate = isDineIn && packagePricePerPerson !== null
     ? Number(packagePricePerPerson) * packagePaxCount
     : null;
-  const subtotal = isPickup ? pickupOrder?.total ?? 0 : itemSubtotal;
+  const subtotal = isPickup
+    ? pickupOrder?.total ?? 0
+    : customerType === "existing_table" && items.length === 0
+      ? existingTableSubtotal
+      : itemSubtotal;
   const total = subtotal + (hasUnlimitedItems ? unlimitedPackageEstimate ?? 0 : 0);
   const cartCount = isPickup && pickupOrder
     ? pickupOrder.items.reduce((count, item) => count + item.quantity, 0)
@@ -214,6 +235,32 @@ export default function PosOrderBuilder({
 
   function addProduct(product: PosProduct, diningOrderType?: CartItem["diningOrderType"]) {
     onAddItem(product, diningOrderType);
+  }
+
+  function scrollMenuGridBelowHeader(trigger: HTMLElement) {
+    const menuCard = trigger.closest<HTMLElement>(".pos-menu-card");
+    const menuHeader = menuCard?.querySelector<HTMLElement>(".pos-menu-header");
+    const menuGrid = menuCard?.querySelector<HTMLElement>(".pos-menu-grid");
+    const workspace = menuCard?.closest<HTMLElement>(".pos-order-workspace");
+    if (!menuHeader || !menuGrid || !workspace) return;
+
+    window.requestAnimationFrame(() => {
+      const workspaceOverflowY = getComputedStyle(workspace).overflowY;
+      const workspaceScrolls = workspaceOverflowY === "auto" || workspaceOverflowY === "scroll";
+      const scrollportTop = workspaceScrolls
+        ? workspace.getBoundingClientRect().top + workspace.clientTop
+        : 0;
+      const scrollOffset = menuGrid.getBoundingClientRect().top
+        - scrollportTop
+        - menuHeader.getBoundingClientRect().height;
+      if (Math.abs(scrollOffset) < 1) return;
+
+      if (workspaceScrolls) {
+        workspace.scrollBy({ top: scrollOffset, behavior: "smooth" });
+      } else {
+        window.scrollBy({ top: scrollOffset, behavior: "smooth" });
+      }
+    });
   }
 
   return (
@@ -284,7 +331,7 @@ export default function PosOrderBuilder({
                       onClick={(event) => {
                         setShowAllUnlimitedMenuItems(true);
                         setSelectedCategory("All");
-                        event.currentTarget.closest<HTMLElement>(".pos-menu-card")?.scrollTo({ top: 0 });
+                        scrollMenuGridBelowHeader(event.currentTarget);
                       }}
                     >
                       All
@@ -296,7 +343,7 @@ export default function PosOrderBuilder({
                       onClick={(event) => {
                         setShowAllUnlimitedMenuItems(false);
                         setSelectedCategory("All");
-                        event.currentTarget.closest<HTMLElement>(".pos-menu-card")?.scrollTo({ top: 0 });
+                        scrollMenuGridBelowHeader(event.currentTarget);
                       }}
                     >
                       Unli included
@@ -330,7 +377,7 @@ export default function PosOrderBuilder({
                   aria-pressed={selectedCategory === name}
                   onClick={(event) => {
                     setSelectedCategory(name);
-                    event.currentTarget.closest<HTMLElement>(".pos-menu-card")?.scrollTo({ top: 0 });
+                    scrollMenuGridBelowHeader(event.currentTarget);
                   }}
                 >
                   {name}<span>{count}</span>
@@ -541,11 +588,52 @@ export default function PosOrderBuilder({
               )}
               <div className="pos-cart-lines grid gap-2 overflow-y-auto pr-1">
                 {items.length === 0 ? (
+                  customerType === "existing_table" && existingTableOrders.length > 0 ? (
+                    <div className="grid gap-3" role="region" aria-label="Order status">
+                      {existingTableOrders.map((order) => {
+                        const orderNumber = shortRef(order.order_number ?? order.id);
+                        const status = order.status
+                          .split("_")
+                          .map((part) => `${part.charAt(0).toUpperCase()}${part.slice(1)}`)
+                          .join(" ");
+                        return (
+                          <section key={order.id} className="rounded-md border border-slate-200 bg-white p-3">
+                            <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-sm">
+                              <strong className="text-slate-900">Order {orderNumber}</strong>
+                              <span className="rounded-full bg-slate-100 px-2 py-1 text-xs font-semibold text-slate-700">
+                                {status}
+                              </span>
+                            </div>
+                            <div className="grid gap-2">
+                              {order.items.map((item) => (
+                                <div key={item.id} className="pos-cart-line pos-cart-readonly-line">
+                                  <span className="pos-cart-thumbnail" aria-hidden="true">
+                                    <span className="pos-cart-placeholder" />
+                                  </span>
+                                  <div className="pos-cart-line-copy">
+                                    <p className="pos-cart-line-name" title={item.name_snapshot}>{item.name_snapshot}</p>
+                                    <p className="pos-cart-line-price">{money(Number(item.unit_price))} each</p>
+                                  </div>
+                                  <span className="pos-quantity-stepper" aria-label={`${item.quantity} items`}>
+                                    <span>{item.quantity}</span>
+                                  </span>
+                                  <p className="pos-cart-line-total">
+                                    {Number(item.total_price).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                  </p>
+                                </div>
+                              ))}
+                            </div>
+                          </section>
+                        );
+                      })}
+                    </div>
+                  ) : (
                     <div className="pos-cart-empty grid justify-items-center gap-2 rounded-md border border-dashed border-slate-300 p-6 text-center text-sm text-slate-500">
-                    <span className="pos-empty-roll" aria-hidden="true"><span /></span>
-                    <strong>Your cart is empty</strong>
-                    <span>Tap + on any item to add it.</span>
-                  </div>
+                      <span className="pos-empty-roll" aria-hidden="true"><span /></span>
+                      <strong>Your cart is empty</strong>
+                      <span>Tap + on any item to add it.</span>
+                    </div>
+                  )
                 ) : items.map((item) => {
                   const unitPrice = getCartPrice(item, cartKey);
                   const thumbnail = resolveImageUrl(item.product.image_url);

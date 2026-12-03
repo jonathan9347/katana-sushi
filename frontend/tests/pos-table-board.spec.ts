@@ -81,7 +81,21 @@ async function openPosWithTableMocks(
   includeUnlimitedSession = false,
   onAvailabilityChange: (tableId: string, status: string) => void = () => {},
   onUncombine: (tableId: string) => void = () => {},
-  productCount = 1
+  productCount = 1,
+  sessionOrders: Array<{
+    id: string;
+    order_number: string;
+    status: string;
+    order_type: string;
+    items: Array<{
+      id: string;
+      name_snapshot: string;
+      quantity: number;
+      unit_price: number;
+      total_price: number;
+    }>;
+  }> = [],
+  manyCategorySevenItems = false
 ) {
   const mockedTables = tables.map((table) => {
     const rootId = table.linked_to_table_id ?? table.id;
@@ -126,7 +140,11 @@ async function openPosWithTableMocks(
       await route.fulfill({ json: { products: Array.from({ length: productCount }, (_, index) => ({
         id: `product-${index + 1}`,
         name: index === 0 ? "California Roll" : `POS Product ${index + 1}`,
-        category: productCount === 1 ? "Sushi" : `Category ${String(Math.floor(index / 2) + 1).padStart(2, "0")}`,
+        category: productCount === 1
+          ? "Sushi"
+          : manyCategorySevenItems && index < 20
+            ? "Category 07"
+            : `Category ${String(Math.floor(index / 2) + 1).padStart(2, "0")}`,
         price: 100,
         is_available: true,
         available_stock: 10,
@@ -148,7 +166,7 @@ async function openPosWithTableMocks(
         table_id: "table-1",
         table: { id: "table-1", table_number: 11, capacity: 4 },
         guests: [{ id: "guest-1", guest_number: 1 }],
-        orders: [],
+        orders: sessionOrders,
         unlimited_sessions: includeUnlimitedSession ? [{
           id: "unlimited-1",
           pax_count: 2,
@@ -366,46 +384,87 @@ test("all sixteen tables fit in the table board without scrolling", async ({ pag
   }
 });
 
-test("menu header stays pinned while products scroll on desktop and tablet", async ({ page }) => {
-  await openPosWithTableMocks(page, "cashier", undefined, undefined, undefined, false, undefined, undefined, 32);
+test("menu header sticks to the POS scroll area after order paths scroll away on desktop and tablet", async ({ page }) => {
+  await openPosWithTableMocks(page, "cashier", undefined, undefined, undefined, false, undefined, undefined, 64, [], true);
   await page.getByRole("button", { name: "Dine-in walk-in", exact: true }).click();
 
+  const workspace = page.locator(".pos-order-workspace");
+  const orderPaths = page.getByRole("group", { name: "Choose order path" });
+  const orderPathSummary = page.locator(".pos-current-path");
+  const orderProgress = page.getByRole("navigation", { name: "Order progress" });
   const menuCard = page.locator(".pos-menu-card");
   const menuHeader = menuCard.locator(".pos-menu-header");
   const menuTitle = menuHeader.getByRole("heading", { name: "Menu" });
   const search = menuHeader.getByRole("searchbox", { name: "Search menu products" });
   const categories = menuHeader.getByRole("group", { name: "Filter menu by category" });
+  const cartPanel = page.getByTestId("pos-cart-panel");
 
   for (const viewport of [{ width: 1440, height: 900 }, { width: 1024, height: 900 }]) {
     await page.setViewportSize(viewport);
+    const workspaceScrolls = viewport.width >= 1100;
+    await expect(orderPaths).toBeVisible();
+    await expect(orderPathSummary).toBeVisible();
+    await expect(orderProgress).toBeVisible();
     await expect(menuCard).toBeVisible();
-    const dimensions = await menuCard.evaluate((element) => ({
-      clientHeight: element.clientHeight,
-      scrollHeight: element.scrollHeight
-    }));
+    const dimensions = await page.evaluate((useWorkspace) => {
+      const workspaceElement = document.querySelector<HTMLElement>(".pos-order-workspace")!;
+      const scrollElement = useWorkspace ? workspaceElement : document.scrollingElement!;
+      return {
+        clientHeight: scrollElement.clientHeight,
+        scrollHeight: scrollElement.scrollHeight,
+        menuOverflowY: getComputedStyle(document.querySelector<HTMLElement>(".pos-menu-card")!).overflowY
+      };
+    }, workspaceScrolls);
     expect(dimensions.scrollHeight).toBeGreaterThan(dimensions.clientHeight);
+    expect(dimensions.menuOverflowY).toBe("visible");
 
-    await menuCard.evaluate((element) => element.scrollTo({ top: 320 }));
-    await expect.poll(() => menuCard.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+    const cartTopBeforeScroll = workspaceScrolls ? (await cartPanel.boundingBox())?.y : null;
+    if (workspaceScrolls) {
+      await workspace.evaluate((element) => element.scrollTo({ top: element.scrollHeight }));
+    } else {
+      await page.evaluate(() => window.scrollTo({ top: document.documentElement.scrollHeight }));
+    }
+    await expect.poll(() => workspaceScrolls
+      ? workspace.evaluate((element) => element.scrollTop)
+      : page.evaluate(() => window.scrollY)
+    ).toBeGreaterThan(0);
     await expect(menuTitle).toBeVisible();
     await expect(search).toBeVisible();
     await expect(categories).toBeVisible();
 
-    const stickyHeader = await menuHeader.evaluate((element) => {
-      const card = element.closest(".pos-menu-card");
-      const headerRect = element.getBoundingClientRect();
-      const cardRect = card!.getBoundingClientRect();
+    const scrollLayout = await page.evaluate((useWorkspace) => {
+      const workspaceElement = document.querySelector<HTMLElement>(".pos-order-workspace")!;
+      const scrollportTop = useWorkspace
+        ? workspaceElement.getBoundingClientRect().top + workspaceElement.clientTop
+        : 0;
+      const header = document.querySelector<HTMLElement>(".pos-menu-header")!;
+      const grid = document.querySelector<HTMLElement>(".pos-menu-grid")!;
+      const headerRect = header.getBoundingClientRect();
+      const pathRect = document.querySelector<HTMLElement>('[aria-label="Choose order path"]')!.getBoundingClientRect();
+      const summaryRect = document.querySelector<HTMLElement>(".pos-current-path")!.getBoundingClientRect();
+      const progressRect = document.querySelector<HTMLElement>('[aria-label="Order progress"]')!.getBoundingClientRect();
       return {
-        position: getComputedStyle(element).position,
-        backgroundColor: getComputedStyle(element).backgroundColor,
-        zIndex: Number(getComputedStyle(element).zIndex),
-        topOffset: Math.abs(headerRect.top - cardRect.top)
+        scrollportTop,
+        headerTop: headerRect.top,
+        headerBottom: headerRect.bottom,
+        headerHeight: headerRect.height,
+        gridTop: grid.getBoundingClientRect().top,
+        pathBottom: pathRect.bottom,
+        summaryBottom: summaryRect.bottom,
+        progressBottom: progressRect.bottom,
+        position: getComputedStyle(header).position,
+        backgroundColor: getComputedStyle(header).backgroundColor,
+        zIndex: Number(getComputedStyle(header).zIndex)
       };
-    });
-    expect(stickyHeader.position).toBe("sticky");
-    expect(stickyHeader.backgroundColor).toBe("rgb(255, 255, 255)");
-    expect(stickyHeader.zIndex).toBeGreaterThan(0);
-    expect(stickyHeader.topOffset).toBeLessThanOrEqual(1);
+    }, workspaceScrolls);
+    expect(scrollLayout.pathBottom).toBeLessThanOrEqual(scrollLayout.scrollportTop + 1);
+    expect(scrollLayout.summaryBottom).toBeLessThanOrEqual(scrollLayout.scrollportTop + 1);
+    expect(scrollLayout.progressBottom).toBeLessThanOrEqual(scrollLayout.scrollportTop + 1);
+    expect(scrollLayout.position).toBe("sticky");
+    expect(scrollLayout.backgroundColor).toBe("rgb(255, 255, 255)");
+    expect(scrollLayout.zIndex).toBeGreaterThan(0);
+    expect(Math.abs(scrollLayout.headerTop - scrollLayout.scrollportTop)).toBeLessThanOrEqual(1);
+    expect(scrollLayout.headerBottom).toBeGreaterThan(scrollLayout.headerTop);
 
     const categoryLayout = await categories.evaluate((element) => ({
       flexWrap: getComputedStyle(element).flexWrap,
@@ -419,9 +478,45 @@ test("menu header stays pinned while products scroll on desktop and tablet", asy
     expect(categoryLayout.scrollWidth).toBeGreaterThan(categoryLayout.clientWidth);
 
     await categories.getByRole("button", { name: /Category 07/ }).click();
-    await expect.poll(() => menuCard.evaluate((element) => element.scrollTop)).toBe(0);
-    await expect(menuCard.locator(".pos-menu-item")).toHaveCount(2);
+    await expect(menuCard.locator(".pos-menu-item")).toHaveCount(20);
+    await expect.poll(() => page.evaluate((useWorkspace) => {
+      const workspaceElement = document.querySelector<HTMLElement>(".pos-order-workspace")!;
+      const scrollportTop = useWorkspace
+        ? workspaceElement.getBoundingClientRect().top + workspaceElement.clientTop
+        : 0;
+      const header = document.querySelector<HTMLElement>(".pos-menu-header")!;
+      const grid = document.querySelector<HTMLElement>(".pos-menu-grid")!;
+      return Math.abs(
+        grid.getBoundingClientRect().top
+        - scrollportTop
+        - header.getBoundingClientRect().height
+      );
+    }, workspaceScrolls)).toBeLessThanOrEqual(2);
     await categories.getByRole("button", { name: /^All/ }).click();
+    await expect(menuCard.locator(".pos-menu-item")).toHaveCount(64);
+    await expect.poll(() => page.evaluate((useWorkspace) => {
+      const workspaceElement = document.querySelector<HTMLElement>(".pos-order-workspace")!;
+      const scrollportTop = useWorkspace
+        ? workspaceElement.getBoundingClientRect().top + workspaceElement.clientTop
+        : 0;
+      const header = document.querySelector<HTMLElement>(".pos-menu-header")!;
+      const grid = document.querySelector<HTMLElement>(".pos-menu-grid")!;
+      return Math.abs(
+        grid.getBoundingClientRect().top
+        - scrollportTop
+        - header.getBoundingClientRect().height
+      );
+    }, workspaceScrolls)).toBeLessThanOrEqual(2);
+
+    if (workspaceScrolls) {
+      const cartTopAfterScroll = (await cartPanel.boundingBox())?.y;
+      expect(cartTopAfterScroll).toBeDefined();
+      expect(Math.abs(cartTopAfterScroll! - cartTopBeforeScroll!)).toBeLessThanOrEqual(1);
+      await expect(cartPanel.locator(".pos-order-footer")).toBeVisible();
+    } else {
+      await cartPanel.scrollIntoViewIfNeeded();
+      await expect(cartPanel.locator(".pos-order-footer")).toBeVisible();
+    }
   }
 });
 
@@ -445,6 +540,59 @@ test("existing a-la-carte tables open the cart without a session popup", async (
   await expect(page.getByRole("dialog", { name: "Table 11 session" })).toHaveCount(0);
   await expect(orderBuilder.getByRole("button", { name: "Checkout" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Open table session tools" })).toHaveCount(0);
+});
+
+test("occupied a-la-carte table shows saved order status until draft items are added and removed", async ({ page }) => {
+  await openPosWithTableMocks(
+    page,
+    "cashier",
+    undefined,
+    undefined,
+    undefined,
+    false,
+    undefined,
+    undefined,
+    1,
+    [{
+      id: "order-1",
+      order_number: "POS-0001",
+      status: "committed",
+      order_type: "ala_carte",
+      items: [{
+        id: "order-item-1",
+        name_snapshot: "Salmon Maki",
+        quantity: 2,
+        unit_price: 150,
+        total_price: 300
+      }]
+    }]
+  );
+  await page.getByRole("button", { name: "Existing table", exact: true }).click();
+
+  const tableBoard = page.getByRole("region", { name: "Table board" });
+  const orderBuilder = page.getByRole("region", { name: "POS order builder" });
+  await tableBoard.getByRole("button", { name: "Select Tables 11 + 13, Occupied" }).click();
+
+  const orderStatus = orderBuilder.getByRole("region", { name: "Order status" });
+  await expect(orderStatus.getByText("Order POS-0001")).toBeVisible();
+  await expect(orderStatus.getByText("Committed")).toBeVisible();
+  await expect(orderStatus.getByText("Salmon Maki")).toBeVisible();
+  await expect(orderStatus.getByText("2")).toBeVisible();
+  await expect(orderStatus.getByText("PHP 150.00 each")).toBeVisible();
+  await expect(orderStatus.getByText("300.00", { exact: true })).toBeVisible();
+  await expect(orderBuilder.locator(".pos-order-footer").getByText("300.00", { exact: true })).toBeVisible();
+  await expect(orderBuilder.locator(".pos-order-footer").getByText("PHP 300.00", { exact: true })).toBeVisible();
+  await expect(orderBuilder.getByRole("button", { name: "Print bill", exact: true })).toBeVisible();
+
+  await page.locator(".pos-menu-item").getByText("California Roll").click();
+  await expect(orderBuilder.getByRole("region", { name: "Order status" })).toHaveCount(0);
+  await expect(orderBuilder.getByText("Salmon Maki")).toHaveCount(0);
+  await expect(orderBuilder.getByText("Subtotal")).toBeVisible();
+  await expect(orderBuilder.getByRole("button", { name: "Confirm and print", exact: true })).toBeVisible();
+
+  await orderBuilder.getByRole("button", { name: "Remove California Roll" }).click();
+  await expect(orderBuilder.getByRole("region", { name: "Order status" }).getByText("Salmon Maki")).toBeVisible();
+  await expect(orderBuilder.getByRole("button", { name: "Print bill", exact: true })).toBeVisible();
 });
 
 test("clicking an occupied Unlimited table opens and reopens its session popup after refresh", async ({ page }) => {

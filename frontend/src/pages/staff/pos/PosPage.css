@@ -187,9 +187,7 @@
 }
 
 .pos-menu-card {
-  overflow-x: hidden;
-  overflow-y: auto;
-  overscroll-behavior: contain;
+  overflow: visible;
 }
 
 .pos-menu-header {
@@ -1700,8 +1698,8 @@
   .pos-menu-card {
     display: flex;
     min-height: 0;
-    max-height: 100%;
-    flex: 1 1 auto;
+    max-height: none;
+    flex: 0 0 auto;
     flex-direction: column;
   }
   .pos-menu-card > div:last-child {
@@ -1733,6 +1731,7 @@
   .pos-menu-card > div:last-child { overflow: visible; }
   .pos-order-panel { width: auto; height: auto; min-height: 0; }
   .pos-order-card { height: auto; }
+  .pos-menu-card { max-height: none; }
   .pos-order-body { overflow: visible !important; }
   .pos-cart-lines { flex: 0 1 auto; max-height: none; overflow: visible; -webkit-mask-image: none; mask-image: none; }
 }
