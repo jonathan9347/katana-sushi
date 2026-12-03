@@ -121,7 +121,8 @@ test("inline order paths open table, reservation, and pickup selection views", a
   await expect(page.getByRole("button", { name: "Seat walk-in" })).toHaveCount(0);
   await page.getByRole("button", { name: "Select Table 12, Available" }).click();
   await expect(page.getByRole("region", { name: "POS order builder" })).toBeVisible();
-  await expect(page.getByTestId("pos-cart-panel").getByText("Table 12 selected")).toBeVisible();
+  await expect(page.getByTestId("pos-cart-panel").locator(".pos-order-header-context"))
+    .toHaveAttribute("title", "Table 12 selected");
   await expect(page.getByRole("button", { name: "Confirm & Print" })).toBeVisible();
   expect(sessionCreationCount).toBe(0);
 
@@ -143,7 +144,9 @@ test("inline order paths open table, reservation, and pickup selection views", a
   await expect(reservationConfirmButton).toBeEnabled();
   await expect(page.getByText("Selected seats: 4 / 2")).toBeVisible();
   await reservationConfirmButton.click();
-  await expect(page.getByText("Ava Guest · 07:30 PM · Table 15 selected")).toBeVisible();
+  const cartHeaderContext = page.getByTestId("pos-cart-panel").locator(".pos-order-header-context");
+  await expect(cartHeaderContext).toHaveAttribute("title", "Ava Guest · 07:30 PM · Table 15 selected");
+  await expect(cartHeaderContext).toHaveText("Table 15 · Reservation · A la carte");
   await expect(page.getByRole("button", { name: "Confirm & Print" })).toBeVisible();
   expect(reservationSeatCount).toBe(0);
 

@@ -866,7 +866,9 @@ test("Unlimited cart mode does not start a timer until staff starts the existing
   const headcountStepper = page.locator(".pos-headcount-stepper");
   await expect(headcountStepper.locator("input")).toHaveCount(0);
   expect(await headcountControl.evaluate((element) => getComputedStyle(element).display)).toBe("flex");
-  expect(await headcountStepper.evaluate((element) => element.getBoundingClientRect().height)).toBeLessThanOrEqual(34);
+  const headcountStepperHeight = await headcountStepper.evaluate((element) => element.getBoundingClientRect().height);
+  expect(headcountStepperHeight).toBeGreaterThanOrEqual(40);
+  expect(headcountStepperHeight).toBeLessThanOrEqual(48);
   await expect(headcount).toHaveText("1");
   await page.getByRole("button", { name: "Increase headcount" }).click();
   await page.getByRole("button", { name: "Increase headcount" }).click();
@@ -1298,7 +1300,7 @@ test("session popup shows round and a-la-carte order status with the canonical t
   await expect(orderStatus.getByRole("heading", { name: "A la carte items" })).toBeVisible();
   await expect(orderStatus).toContainText("2 × A la carte Maki");
   await expect(page.getByRole("button", { name: "Open Table 6 session" }))
-    .toHaveText("Table 6 selected");
+    .toHaveText("Table 6 · Existing · A la carte");
 
   const scrollMetrics = await orderStatus.evaluate((element) => ({
     scrollHeight: element.scrollHeight,

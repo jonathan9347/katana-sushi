@@ -95,7 +95,8 @@ async function openPosWithTableMocks(
       total_price: number;
     }>;
   }> = [],
-  manyCategorySevenItems = false
+  manyCategorySevenItems = false,
+  soldOutFirstProduct = false
 ) {
   const mockedTables = tables.map((table) => {
     const rootId = table.linked_to_table_id ?? table.id;
@@ -147,7 +148,7 @@ async function openPosWithTableMocks(
             : `Category ${String(Math.floor(index / 2) + 1).padStart(2, "0")}`,
         price: 100,
         is_available: true,
-        available_stock: 10,
+        available_stock: soldOutFirstProduct && index === 0 ? 0 : 10,
         cart_compatibility: {
           a_la_carte: { allowed: true, classification: "a_la_carte_only" },
           unlimited: { allowed: false, classification: "a_la_carte_only" }
@@ -298,6 +299,201 @@ async function openPosWithTableMocks(
   await page.goto("/staff/pos");
 }
 
+test("compact cart header and scrolling item list fit laptop and tablet viewports", async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await openPosWithTableMocks(page, "cashier", undefined, undefined, undefined, false, undefined, undefined, 8);
+  await page.getByRole("button", { name: "Dine-in walk-in", exact: true }).click();
+
+  const cartPanel = page.getByTestId("pos-cart-panel");
+  await expect(page.getByRole("heading", { name: "Order", exact: true })).toHaveCount(0);
+
+  const viewports = [
+    { width: 1366, height: 768 },
+    { width: 768, height: 1024 },
+    { width: 1024, height: 768 }
+  ];
+  for (const viewport of viewports) {
+    await page.setViewportSize(viewport);
+    await cartPanel.scrollIntoViewIfNeeded();
+    await expect(cartPanel.locator(".pos-cart-empty")).toBeVisible();
+    await expect(cartPanel.locator(".pos-order-footer")).toBeVisible();
+  }
+
+  await page.setViewportSize(viewports[0]);
+  const products = page.locator(".pos-menu-item");
+  await expect(products).toHaveCount(8);
+  for (let index = 0; index < 8; index += 1) {
+    await products.nth(index).click();
+  }
+  await expect(cartPanel.locator(".pos-cart-lines .pos-cart-line")).toHaveCount(8);
+
+  for (const viewport of viewports) {
+    await page.setViewportSize(viewport);
+    await cartPanel.scrollIntoViewIfNeeded();
+    const layout = await cartPanel.evaluate((panel) => {
+      const header = panel.querySelector<HTMLElement>(".pos-order-header")!;
+      const context = header.querySelector<HTMLElement>(".pos-order-header-context")!;
+      const actions = header.querySelector<HTMLElement>(".pos-order-header-actions")!;
+      const list = panel.querySelector<HTMLElement>(".pos-cart-lines")!;
+      const footer = panel.querySelector<HTMLElement>(".pos-order-footer")!;
+      const listRect = list.getBoundingClientRect();
+      const footerRect = footer.getBoundingClientRect();
+      const contextRect = context.getBoundingClientRect();
+      const actionsRect = actions.getBoundingClientRect();
+      return {
+        headerHeight: header.getBoundingClientRect().height,
+        contextCenter: (contextRect.top + contextRect.bottom) / 2,
+        actionsCenter: (actionsRect.top + actionsRect.bottom) / 2,
+        visibleRows: Array.from(list.querySelectorAll<HTMLElement>(".pos-cart-line"))
+          .filter((row) => {
+            const rect = row.getBoundingClientRect();
+            return rect.top >= listRect.top - 1 && rect.bottom <= listRect.bottom + 1;
+          }).length,
+        rowHeight: Math.min(...Array.from(
+          list.querySelectorAll<HTMLElement>(".pos-cart-line"),
+          (row) => row.getBoundingClientRect().height
+        )),
+        quantityButtonSize: Math.min(...Array.from(
+          list.querySelectorAll<HTMLElement>(".pos-quantity-stepper button"),
+          (button) => Math.min(button.getBoundingClientRect().width, button.getBoundingClientRect().height)
+        )),
+        footerInViewport: footerRect.top >= 0 && footerRect.bottom <= window.innerHeight
+      };
+    });
+
+    expect(layout.headerHeight).toBeLessThanOrEqual(52);
+    expect(Math.abs(layout.contextCenter - layout.actionsCenter)).toBeLessThanOrEqual(4);
+    expect(layout.visibleRows).toBeGreaterThanOrEqual(5);
+    expect(layout.rowHeight).toBeGreaterThanOrEqual(40);
+    expect(layout.quantityButtonSize).toBeGreaterThanOrEqual(40);
+    expect(layout.footerInViewport).toBe(true);
+    await expect(page.getByRole("heading", { name: "Order", exact: true })).toHaveCount(0);
+  }
+});
+
+test("menu product dragging adds once per drop and tapping still adds", async ({ page }) => {
+  await openPosWithTableMocks(page, "cashier", undefined, undefined, undefined, false, undefined, undefined, 1);
+  await page.getByRole("button", { name: "Dine-in walk-in", exact: true }).click();
+
+  const product = page.locator(".pos-menu-item").first();
+  const cartPanel = page.getByTestId("pos-cart-panel");
+  await product.dragTo(cartPanel);
+  await expect(cartPanel.locator(".pos-cart-line-name")).toHaveText("California Roll");
+  await expect(cartPanel.locator(".pos-quantity-stepper")).toContainText("1");
+
+  await product.dragTo(cartPanel);
+  await expect(cartPanel.locator(".pos-quantity-stepper")).toContainText("2");
+
+  await product.dragTo(page.locator(".pos-menu-header"));
+  await expect(cartPanel.locator(".pos-quantity-stepper")).toContainText("2");
+
+  await product.click();
+  await expect(cartPanel.locator(".pos-quantity-stepper")).toContainText("3");
+
+  await cartPanel.getByRole("button", { name: "Increase California Roll" }).click();
+  await expect(cartPanel.locator(".pos-quantity-stepper")).toContainText("4");
+
+  await product.focus();
+  await page.keyboard.press("Enter");
+  await expect(cartPanel.locator(".pos-quantity-stepper")).toContainText("5");
+});
+
+test("sold-out menu products cannot be dragged into the cart", async ({ page }) => {
+  await openPosWithTableMocks(page, "cashier", undefined, undefined, undefined, false, undefined, undefined, 1, [], false, true);
+  await page.getByRole("button", { name: "Dine-in walk-in", exact: true }).click();
+
+  const product = page.locator(".pos-menu-item").first();
+  const cartPanel = page.getByTestId("pos-cart-panel");
+  await expect(product).toBeDisabled();
+  await expect(product).toHaveAttribute("draggable", "false");
+  await expect(cartPanel.locator(".pos-cart-line")).toHaveCount(0);
+});
+
+test("touch press-and-hold can drag a menu product to the cart on a tablet viewport", async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await openPosWithTableMocks(page, "cashier", undefined, undefined, undefined, false, undefined, undefined, 1);
+  await page.getByRole("button", { name: "Dine-in walk-in", exact: true }).click();
+
+  const product = page.locator(".pos-menu-item").first();
+  const cartPanel = page.getByTestId("pos-cart-panel");
+  await product.scrollIntoViewIfNeeded();
+  const start = await product.evaluate((element) => {
+    const bounds = element.getBoundingClientRect();
+    return { x: bounds.left + bounds.width / 2, y: bounds.top + bounds.height / 2 };
+  });
+  const pointerId = 41;
+  await product.evaluate((element, point) => {
+    element.dispatchEvent(new PointerEvent("pointerdown", {
+      bubbles: true,
+      pointerId: 41,
+      pointerType: "touch",
+      isPrimary: true,
+      clientX: point.x,
+      clientY: point.y
+    }));
+  }, start);
+  await page.waitForTimeout(225);
+
+  for (let attempt = 0; attempt < 80; attempt += 1) {
+    const cartBounds = await cartPanel.evaluate((element) => {
+      const bounds = element.getBoundingClientRect();
+      return { top: bounds.top, bottom: bounds.bottom };
+    });
+    if (cartBounds.top >= 0 && cartBounds.bottom <= 768) break;
+    await page.evaluate((id) => {
+      window.dispatchEvent(new PointerEvent("pointermove", {
+        bubbles: true,
+        pointerId: id,
+        pointerType: "touch",
+        isPrimary: true,
+        clientX: window.innerWidth / 2,
+        clientY: window.innerHeight - 24
+      }));
+    }, pointerId);
+  }
+
+  const target = await cartPanel.evaluate((element) => {
+    const bounds = element.getBoundingClientRect();
+    return { x: bounds.left + bounds.width / 2, y: bounds.top + bounds.height / 2 };
+  });
+  await page.evaluate(({ id, x, y }) => {
+    window.dispatchEvent(new PointerEvent("pointermove", {
+      bubbles: true,
+      pointerId: id,
+      pointerType: "touch",
+      isPrimary: true,
+      clientX: x,
+      clientY: y
+    }));
+  }, { id: pointerId, ...target });
+  await expect(page.locator(".pos-product-drag-preview-touch")).toBeVisible();
+  await expect(cartPanel).toHaveClass(/is-drop-target/);
+  await expect(cartPanel.getByText("Drop to add")).toBeVisible();
+  await page.evaluate(({ id, x, y }) => {
+    window.dispatchEvent(new PointerEvent("pointerup", {
+      bubbles: true,
+      pointerId: id,
+      pointerType: "touch",
+      isPrimary: true,
+      clientX: x,
+      clientY: y
+    }));
+  }, { id: pointerId, ...target });
+
+  await expect(cartPanel.locator(".pos-cart-line-name")).toHaveText("California Roll");
+  await expect(cartPanel.locator(".pos-quantity-stepper")).toContainText("1");
+});
+
+test("dropping a product on an existing table switches to Confirm and print", async ({ page }) => {
+  await openPosWithTableMocks(page, "cashier", undefined, undefined, undefined, false, undefined, undefined, 1);
+  await page.getByRole("button", { name: "Existing table", exact: true }).click();
+  await page.getByRole("button", { name: "Select Tables 11 + 13, Occupied" }).click();
+
+  const cartPanel = page.getByTestId("pos-cart-panel");
+  await page.locator(".pos-menu-item").first().dragTo(cartPanel);
+  await expect(cartPanel.getByRole("button", { name: "Confirm and print", exact: true })).toBeVisible();
+});
+
 async function expectTileDoesNotOverflow(tile: Locator) {
   const dimensions = await tile.evaluate((element) => ({
     clientHeight: element.clientHeight,
@@ -352,7 +548,8 @@ test("walk-in board is a pure status grid and stages free-table choice without s
 
   await tableBoard.getByRole("button", { name: "Select Table 14, Available" }).click();
   await expect(page.getByRole("region", { name: "POS order builder" })).toBeVisible();
-  await expect(page.getByTestId("pos-cart-panel").getByText("Table 14 selected")).toBeVisible();
+  await expect(page.getByTestId("pos-cart-panel").locator(".pos-order-header-context"))
+    .toHaveAttribute("title", "Table 14 selected");
   const selectionToast = page.getByRole("status").filter({ hasText: "Table 14 selected for dine in" });
   await expect(selectionToast).toBeVisible();
   await expect(selectionToast).toHaveCount(0, { timeout: 3000 });
@@ -535,7 +732,7 @@ test("existing a-la-carte tables open the cart without a session popup", async (
   await tableBoard.getByRole("button", { name: "Select Tables 11 + 13, Occupied" }).click();
   await expect(orderBuilder.getByRole("button", { name: /California Roll/ })).toBeVisible();
   await expect(orderBuilder.getByRole("button", { name: "Print bill", exact: true })).toBeVisible();
-  await expect(orderBuilder.getByText("Table 11 selected")).toBeVisible();
+  await expect(orderBuilder.locator(".pos-order-header-context")).toHaveAttribute("title", "Table 11 selected");
   await expect(orderBuilder.getByRole("button", { name: "Open Table 11 session" })).toHaveCount(0);
   await expect(page.getByRole("dialog", { name: "Table 11 session" })).toHaveCount(0);
   await expect(orderBuilder.getByRole("button", { name: "Checkout" })).toHaveCount(0);

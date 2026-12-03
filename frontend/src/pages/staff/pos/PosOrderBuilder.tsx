@@ -1,6 +1,6 @@
 import { ArrowRight, CalendarDays, Check, LoaderCircle, Minus, PackageCheck, Plus, Printer, Search, ShoppingBag, Trash2, Utensils, UserRound } from "lucide-react";
-import type { ReactNode } from "react";
-import { useEffect, useMemo, useState } from "react";
+import type { DragEvent as ReactDragEvent, PointerEvent as ReactPointerEvent, ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "../../../components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "../../../components/ui/card";
 import { resolveImageUrl } from "../../../lib/api";
@@ -78,6 +78,24 @@ type Props = {
   actionPending?: boolean;
   actionSucceeded?: boolean;
   onAction: () => void;
+};
+
+type ProductDrag = {
+  product: PosProduct;
+  diningOrderType?: CartItem["diningOrderType"];
+  source: "mouse" | "touch";
+  x: number;
+  y: number;
+};
+
+type TouchPointerSession = {
+  pointerId: number;
+  product: PosProduct;
+  diningOrderType?: CartItem["diningOrderType"];
+  x: number;
+  y: number;
+  timer: number;
+  started: boolean;
 };
 
 function money(value: number) {
@@ -163,6 +181,12 @@ export default function PosOrderBuilder({
   const [selectedCategory, setSelectedCategory] = useState("All");
   const [showAllUnlimitedMenuItems, setShowAllUnlimitedMenuItems] = useState(false);
   const [showActionSuccess, setShowActionSuccess] = useState(false);
+  const [productDrag, setProductDrag] = useState<ProductDrag | null>(null);
+  const [cartDropActive, setCartDropActive] = useState(false);
+  const [touchPointerId, setTouchPointerId] = useState<number | null>(null);
+  const touchPointerRef = useRef<TouchPointerSession | null>(null);
+  const suppressCardClickRef = useRef(false);
+  const addProductRef = useRef<(product: PosProduct, diningOrderType?: CartItem["diningOrderType"]) => void>(() => {});
   const normalizedSearch = menuSearch.trim().toLocaleLowerCase();
   const menuProducts = useMemo(
     () => cartKey !== "takeout" && orderType === "unlimited" && !showAllUnlimitedMenuItems
@@ -217,6 +241,21 @@ export default function PosOrderBuilder({
   const cartCount = isPickup && pickupOrder
     ? pickupOrder.items.reduce((count, item) => count + item.quantity, 0)
     : items.reduce((count, item) => count + item.quantity, 0);
+  const selectedTableLabel = selectionSummary?.match(/(Tables? .+?) selected$/)?.[1] ?? null;
+  const orderPathLabel = isPickup
+    ? "Pickup"
+    : customerType === "existing_table"
+      ? "Existing"
+      : customerPath === "reservation"
+        ? "Reservation"
+        : customerService === "takeout"
+          ? "Takeout"
+          : "Dine-in walk-in";
+  const compactOrderContext = [
+    selectedTableLabel,
+    orderPathLabel,
+    isDineIn ? orderType === "unlimited" ? "Unli" : "A la carte" : null
+  ].filter((part): part is string => Boolean(part)).join(" · ");
 
   useEffect(() => {
     if (!actionSucceeded) {
@@ -236,6 +275,186 @@ export default function PosOrderBuilder({
   function addProduct(product: PosProduct, diningOrderType?: CartItem["diningOrderType"]) {
     onAddItem(product, diningOrderType);
   }
+
+  addProductRef.current = addProduct;
+
+  function getProductDragPrice(product: PosProduct, diningOrderType?: CartItem["diningOrderType"]) {
+    return isDineIn && diningOrderType === "unlimited"
+      ? "Included"
+      : money(Number(product.price));
+  }
+
+  function createNativeDragPreview(product: PosProduct, diningOrderType?: CartItem["diningOrderType"]) {
+    const preview = document.createElement("div");
+    preview.className = "pos-product-drag-preview pos-product-drag-preview-native";
+    const name = document.createElement("span");
+    name.textContent = product.name;
+    const price = document.createElement("span");
+    price.textContent = getProductDragPrice(product, diningOrderType);
+    preview.append(name, price);
+    document.body.appendChild(preview);
+    return preview;
+  }
+
+  function handleProductDragStart(
+    event: ReactDragEvent<HTMLButtonElement>,
+    product: PosProduct,
+    diningOrderType?: CartItem["diningOrderType"]
+  ) {
+    if (touchPointerRef.current) {
+      event.preventDefault();
+      return;
+    }
+
+    event.dataTransfer.effectAllowed = "copy";
+    event.dataTransfer.setData("text/plain", product.id);
+    const preview = createNativeDragPreview(product, diningOrderType);
+    event.dataTransfer.setDragImage(preview, 14, 14);
+    window.setTimeout(() => preview.remove(), 0);
+    setProductDrag({ product, diningOrderType, source: "mouse", x: event.clientX, y: event.clientY });
+  }
+
+  function handleProductPointerDown(
+    event: ReactPointerEvent<HTMLButtonElement>,
+    product: PosProduct,
+    diningOrderType?: CartItem["diningOrderType"]
+  ) {
+    if (event.pointerType !== "touch" || !event.isPrimary || touchPointerRef.current) return;
+    const session: TouchPointerSession = {
+      pointerId: event.pointerId,
+      product,
+      diningOrderType,
+      x: event.clientX,
+      y: event.clientY,
+      timer: 0,
+      started: false
+    };
+    session.timer = window.setTimeout(() => {
+      if (touchPointerRef.current !== session) return;
+      session.started = true;
+      setProductDrag({
+        product,
+        diningOrderType,
+        source: "touch",
+        x: session.x,
+        y: session.y
+      });
+    }, 200);
+    touchPointerRef.current = session;
+    setTouchPointerId(event.pointerId);
+  }
+
+  function autoScrollCartAtEdge(clientY: number) {
+    const workspace = document.querySelector<HTMLElement>(".pos-order-workspace");
+    const workspaceOverflowY = workspace ? getComputedStyle(workspace).overflowY : "visible";
+    if (workspaceOverflowY === "auto" || workspaceOverflowY === "scroll") return;
+
+    const cart = document.querySelector<HTMLElement>('[data-testid="pos-cart-panel"]');
+    if (!cart) return;
+    const cartBounds = cart.getBoundingClientRect();
+    const edgeSize = 56;
+    if (clientY > window.innerHeight - edgeSize && cartBounds.bottom > window.innerHeight) {
+      window.scrollBy({ top: 24 });
+    } else if (clientY < edgeSize && cartBounds.top < 0) {
+      window.scrollBy({ top: -24 });
+    }
+  }
+
+  function handleProductDrag(event: ReactDragEvent<HTMLButtonElement>) {
+    if (productDrag?.source !== "mouse") return;
+    autoScrollCartAtEdge(event.clientY);
+    const target = document.elementFromPoint(event.clientX, event.clientY);
+    const overCart = Boolean(target?.closest('[data-testid="pos-cart-panel"]'));
+    setCartDropActive(overCart);
+    setProductDrag((current) => current?.source === "mouse"
+      ? { ...current, x: event.clientX, y: event.clientY }
+      : current);
+  }
+
+  function handleProductDragEnd() {
+    setProductDrag(null);
+    setCartDropActive(false);
+  }
+
+  function handleCartDragOver(event: ReactDragEvent<HTMLElement>) {
+    if (productDrag?.source !== "mouse") return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "copy";
+    setCartDropActive(true);
+    autoScrollCartAtEdge(event.clientY);
+  }
+
+  function handleCartDragLeave(event: ReactDragEvent<HTMLElement>) {
+    if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return;
+    setCartDropActive(false);
+  }
+
+  function handleCartDrop(event: ReactDragEvent<HTMLElement>) {
+    event.preventDefault();
+    if (productDrag?.source !== "mouse") return;
+    addProduct(productDrag.product, productDrag.diningOrderType);
+    setProductDrag(null);
+    setCartDropActive(false);
+  }
+
+  useEffect(() => {
+    if (touchPointerId === null) return;
+
+    const clearTouchSession = (event: PointerEvent, drop: boolean) => {
+      const session = touchPointerRef.current;
+      if (!session || session.pointerId !== event.pointerId) return;
+      window.clearTimeout(session.timer);
+      if (session.started && drop) {
+        const target = document.elementFromPoint(event.clientX, event.clientY);
+        if (target?.closest('[data-testid="pos-cart-panel"]')) {
+          addProductRef.current(session.product, session.diningOrderType);
+        }
+        suppressCardClickRef.current = true;
+        window.setTimeout(() => {
+          suppressCardClickRef.current = false;
+        }, 0);
+      }
+      touchPointerRef.current = null;
+      setTouchPointerId(null);
+      setProductDrag(null);
+      setCartDropActive(false);
+    };
+
+    const onPointerMove = (event: PointerEvent) => {
+      const session = touchPointerRef.current;
+      if (!session || session.pointerId !== event.pointerId) return;
+      session.x = event.clientX;
+      session.y = event.clientY;
+      if (!session.started) return;
+      autoScrollCartAtEdge(event.clientY);
+      const target = document.elementFromPoint(event.clientX, event.clientY);
+      const overCart = Boolean(target?.closest('[data-testid="pos-cart-panel"]'));
+      setCartDropActive(overCart);
+      setProductDrag({
+        product: session.product,
+        diningOrderType: session.diningOrderType,
+        source: "touch",
+        x: event.clientX,
+        y: event.clientY
+      });
+    };
+    const onPointerUp = (event: PointerEvent) => clearTouchSession(event, true);
+    const onPointerCancel = (event: PointerEvent) => clearTouchSession(event, false);
+    const onTouchMove = (event: TouchEvent) => {
+      if (touchPointerRef.current?.started) event.preventDefault();
+    };
+
+    window.addEventListener("pointermove", onPointerMove);
+    window.addEventListener("pointerup", onPointerUp);
+    window.addEventListener("pointercancel", onPointerCancel);
+    document.addEventListener("touchmove", onTouchMove, { passive: false });
+    return () => {
+      window.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("pointerup", onPointerUp);
+      window.removeEventListener("pointercancel", onPointerCancel);
+      document.removeEventListener("touchmove", onTouchMove);
+    };
+  }, [touchPointerId]);
 
   function scrollMenuGridBelowHeader(trigger: HTMLElement) {
     const menuCard = trigger.closest<HTMLElement>(".pos-menu-card");
@@ -414,8 +633,19 @@ export default function PosOrderBuilder({
                     key={product.id}
                     className={`pos-menu-item${disabled ? " is-unavailable" : ""}`}
                     disabled={disabled}
+                    draggable={!disabled}
+                    onDragStart={(event) => handleProductDragStart(event, product, addedItemOrderType)}
+                    onDrag={(event) => handleProductDrag(event)}
+                    onDragEnd={handleProductDragEnd}
+                    onPointerDown={(event) => handleProductPointerDown(event, product, addedItemOrderType)}
                     type="button"
-                    onClick={() => addProduct(product, addedItemOrderType)}
+                    onClick={() => {
+                      if (suppressCardClickRef.current) {
+                        suppressCardClickRef.current = false;
+                        return;
+                      }
+                      addProduct(product, addedItemOrderType);
+                    }}
                   >
                     <span className="pos-menu-image" aria-hidden="true">
                       {imageUrl ? (
@@ -450,46 +680,57 @@ export default function PosOrderBuilder({
 
       {!isSelectingExistingTable && <aside
         data-testid="pos-cart-panel"
-        className="pos-order-panel min-w-0"
+        className={`pos-order-panel min-w-0${productDrag ? " is-drop-zone" : ""}${cartDropActive ? " is-drop-target" : ""}`}
+        onDragOver={handleCartDragOver}
+        onDragLeave={handleCartDragLeave}
+        onDrop={handleCartDrop}
       >
+        {productDrag && <span className="pos-cart-drop-hint">Drop to add</span>}
         <Card className="pos-order-card flex h-full min-h-0 flex-col">
           <CardHeader className="pos-order-header">
-            <div className="min-w-0">
-              <CardTitle>{isPickup ? "Pickup order" : "Order"}</CardTitle>
-              {selectionSummary && (
-                customerType === "existing_table" && onOpenTableSession ? (
-                  <button
-                    type="button"
-                    className="pos-order-context p-0 text-left hover:underline"
-                    aria-label={`Open ${selectionSummary.replace(" selected", "")} session`}
-                    onClick={onOpenTableSession}
-                  >
-                    {selectionSummary}
-                  </button>
-                ) : (
-                  <p className="pos-order-context" title={selectionSummary}>{selectionSummary}</p>
-                )
-              )}
-              <span className="pos-order-type-chip">
-                {isPickup ? "Pickup" : customerService === "takeout" ? "Takeout" : customerType === "existing_table" ? "Existing table" : customerType === "new_customer" ? (customerPath === "reservation" ? "Reservation" : "Dine-in walk-in") : "Dine-in"}
-                {isDineIn && (customerType === "new_customer" || customerType === "existing_table") && ` · ${orderType === "unlimited" ? "Unlimited" : "A la carte"}`}
+            {selectionSummary && customerType === "existing_table" && onOpenTableSession ? (
+              <button
+                type="button"
+                className="pos-order-type-chip pos-order-header-context"
+                aria-label={`Open ${selectionSummary.replace(" selected", "")} session`}
+                title={selectionSummary}
+                onClick={onOpenTableSession}
+              >
+                {compactOrderContext}
+              </button>
+            ) : (
+              <span className="pos-order-type-chip pos-order-header-context" title={selectionSummary ?? compactOrderContext}>
+                {compactOrderContext}
               </span>
-            </div>
-            {lastCommittedOrderNumber && onReprintLastOrder && (
-              <Button className="pos-reprint-action" size="sm" variant="ghost" aria-label="Reprint" onClick={onReprintLastOrder}>
-                <Printer aria-hidden="true" />
-              </Button>
             )}
-            <span
-              className="pos-cart-count"
-              aria-label={`${cartCount} items in order`}
-            >
-              {cartCount}
-            </span>
+            <div className="pos-order-header-actions">
+              <span
+                className="pos-cart-count"
+                aria-label={`${cartCount} items in order`}
+              >
+                {cartCount}
+              </span>
+              {items.length > 0 && onClearCurrentOrder && (
+                <button
+                  type="button"
+                  className="pos-cart-clear-action"
+                  aria-label="Clear order"
+                  title="Clear order"
+                  onClick={onClearCurrentOrder}
+                >
+                  <Trash2 aria-hidden="true" />
+                </button>
+              )}
+              {lastCommittedOrderNumber && onReprintLastOrder && (
+                <Button className="pos-reprint-action" size="sm" variant="ghost" aria-label="Reprint" onClick={onReprintLastOrder}>
+                  <Printer aria-hidden="true" />
+                </Button>
+              )}
+            </div>
           </CardHeader>
           <CardContent className="pos-order-body flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto">
             {isDineIn && (
-              <>
+              <div className="pos-cart-controls">
                 <div aria-label="Order type" className="pos-order-type-toggle grid grid-cols-2 gap-2" role="group">
                   <span className={`pos-order-type-highlight${orderType === "unlimited" ? " is-unlimited" : ""}`} />
                   {([
@@ -508,31 +749,29 @@ export default function PosOrderBuilder({
                   ))}
                 </div>
                 {orderType === "unlimited" && (
-                  <>
-                    <div className="pos-headcount-control">
-                      <span>Unlimited headcount</span>
-                      <span className="pos-headcount-stepper">
-                        <button
-                          type="button"
-                          aria-label="Decrease headcount"
-                          disabled={activeUnlimitedPaxCount !== null || headcount <= 1}
-                          onClick={() => onHeadcountChange(headcount - 1)}
-                        ><Minus /></button>
-                        <output
-                          aria-label="Unlimited headcount"
-                          aria-live="polite"
-                        >{headcount}</output>
-                        <button
-                          type="button"
-                          aria-label="Increase headcount"
-                          disabled={activeUnlimitedPaxCount !== null || headcount >= 100}
-                          onClick={() => onHeadcountChange(headcount + 1)}
-                        ><Plus /></button>
-                      </span>
-                    </div>
-                  </>
+                  <div className="pos-headcount-control">
+                    <span>Unlimited headcount</span>
+                    <span className="pos-headcount-stepper">
+                      <button
+                        type="button"
+                        aria-label="Decrease headcount"
+                        disabled={activeUnlimitedPaxCount !== null || headcount <= 1}
+                        onClick={() => onHeadcountChange(headcount - 1)}
+                      ><Minus /></button>
+                      <output
+                        aria-label="Unlimited headcount"
+                        aria-live="polite"
+                      >{headcount}</output>
+                      <button
+                        type="button"
+                        aria-label="Increase headcount"
+                        disabled={activeUnlimitedPaxCount !== null || headcount >= 100}
+                        onClick={() => onHeadcountChange(headcount + 1)}
+                      ><Plus /></button>
+                    </span>
+                  </div>
                 )}
-              </>
+              </div>
             )}
             {customerType === "new_customer" && customerService === "takeout" && (
               <label className="pos-cart-customer">
@@ -552,40 +791,34 @@ export default function PosOrderBuilder({
 
             {isPickup ? (
               pickupOrder ? (
-                <div className="grid gap-2">
+                <div className="pos-pickup-order grid min-h-0 flex-1 gap-2">
                   <div className="rounded-md bg-slate-50 p-3 text-sm">
                     <p className="font-semibold">{pickupOrder.customer_name}</p>
                     <p title={pickupOrder.order_number}>{shortRef(pickupOrder.order_number)} · {pickupOrder.status === "ready" ? "Ready for pickup" : "Preparing"}</p>
                     {pickupOrder.pickup_time && <p>Pickup Time: {formatManilaDateTime(pickupOrder.pickup_time, { hour: "numeric", minute: "2-digit" })}</p>}
                   </div>
-                  {pickupOrder.items.map((item, index) => (
-                    <div key={`${pickupOrder.order_number}-${index}`} className="pos-cart-line pos-cart-readonly-line">
-                      <span className="pos-cart-thumbnail" aria-hidden="true"><span className="pos-cart-placeholder" /></span>
-                      <div className="pos-cart-line-copy">
-                        <p className="pos-cart-line-name" title={item.name}>{item.name}</p>
-                        <p className="pos-cart-line-price">{money(item.total_price / item.quantity)}</p>
+                  <div className="pos-cart-lines grid gap-2 overflow-y-auto pr-1">
+                    {pickupOrder.items.map((item, index) => (
+                      <div key={`${pickupOrder.order_number}-${index}`} className="pos-cart-line pos-cart-readonly-line">
+                        <span className="pos-cart-thumbnail" aria-hidden="true"><span className="pos-cart-placeholder" /></span>
+                        <div className="pos-cart-line-copy">
+                          <p className="pos-cart-line-name" title={item.name}>{item.name}</p>
+                          <p className="pos-cart-line-price">{money(item.total_price / item.quantity)}</p>
+                        </div>
+                        <span className="pos-quantity-stepper" aria-label={`${item.quantity} items`}><span>{item.quantity}</span></span>
+                        <p className="pos-cart-line-total">{item.total_price.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</p>
                       </div>
-                      <span className="pos-quantity-stepper" aria-label={`${item.quantity} items`}><span>{item.quantity}</span></span>
-                      <p className="pos-cart-line-total">{item.total_price.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</p>
-                    </div>
-                  ))}
-                  <p className="text-xs text-slate-500">Pickup order items are read-only.</p>
+                    ))}
+                    <p className="text-xs text-slate-500">Pickup order items are read-only.</p>
+                  </div>
                 </div>
               ) : (
-                <div className="grid min-h-32 place-items-center rounded-md border border-dashed border-slate-300 p-5 text-center text-sm text-slate-500">
+                <div className="pos-order-empty grid min-h-0 flex-1 place-items-center rounded-md border border-dashed border-slate-300 p-5 text-center text-sm text-slate-500">
                   Choose a pickup order to load its read-only items.
                 </div>
               )
             ) : (
               <>
-              {items.length > 0 && (
-                <div className="pos-cart-section-header">
-                  <span>Items</span>
-                  {onClearCurrentOrder && (
-                    <button type="button" onClick={onClearCurrentOrder}><Trash2 aria-hidden="true" /> Clear</button>
-                  )}
-                </div>
-              )}
               <div className="pos-cart-lines grid gap-2 overflow-y-auto pr-1">
                 {items.length === 0 ? (
                   customerType === "existing_table" && existingTableOrders.length > 0 ? (
@@ -702,6 +935,16 @@ export default function PosOrderBuilder({
           </div>
         </Card>
       </aside>}
+      {productDrag?.source === "touch" && (
+        <div
+          className="pos-product-drag-preview pos-product-drag-preview-touch"
+          style={{ left: productDrag.x + 14, top: productDrag.y + 14 }}
+          aria-hidden="true"
+        >
+          <span>{productDrag.product.name}</span>
+          <span>{getProductDragPrice(productDrag.product, productDrag.diningOrderType)}</span>
+        </div>
+      )}
     </section>
   );
 }
