@@ -535,6 +535,37 @@ test("combined available group can be marked unavailable and uncombined", async 
     .getByRole("button", { name: "Configure Table 15, Available" })).toBeVisible();
 });
 
+test("a free combined group exposes Uncombine and splits back into available tables", async ({ page }) => {
+  let uncombinedTableId = "";
+  await openPosWithTableMocks(
+    page,
+    "cashier",
+    undefined,
+    undefined,
+    undefined,
+    false,
+    undefined,
+    (tableId) => { uncombinedTableId = tableId; }
+  );
+  await page.getByRole("button", { name: "Existing table", exact: true }).click();
+
+  const tableBoard = page.getByRole("region", { name: "Table board" });
+  await tableBoard.getByRole("button", { name: "Configure Table 14, Available" })
+    .dragTo(tableBoard.getByRole("button", { name: "Configure Table 15, Available" }));
+  const groupTile = tableBoard.getByRole("button", { name: "Configure Tables 14 + 15, Available" });
+  await groupTile.click();
+
+  const dialog = page.getByRole("dialog", { name: "Tables 14 + 15" });
+  await expect(dialog.getByRole("button", { name: "Uncombine" })).toBeVisible();
+  await dialog.getByRole("button", { name: "Uncombine" }).click();
+
+  await expect.poll(() => uncombinedTableId).toBe("table-15");
+  await expect(tableBoard.getByRole("region", { name: "Available tables" })
+    .getByRole("button", { name: "Configure Table 14, Available" })).toBeVisible();
+  await expect(tableBoard.getByRole("region", { name: "Available tables" })
+    .getByRole("button", { name: "Configure Table 15, Available" })).toBeVisible();
+});
+
 test("occupied combined group opens its session without availability or uncombine controls", async ({ page }) => {
   let uncombineCount = 0;
   await openPosWithTableMocks(

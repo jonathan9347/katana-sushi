@@ -12,6 +12,8 @@ import {
   assertCanLinkUnavailableTable,
   assertCanUncombineTable,
   getNextTableNumber,
+  isOpenUnpaidDiningOrder,
+  OPEN_DINING_ORDER_STATUSES,
   type ManagedTableState
 } from "../services/tableManagement.service";
 import { roleGuard, ROLES } from "../middleware/roleGuard";
@@ -414,6 +416,10 @@ async function findInventoryNeeds(
         unit: material.unit
       });
     }
+  }
+
+  for (const need of needs.values()) {
+    validateInventoryQuantity(need.quantity, need.unit);
   }
 
   return Array.from(needs.values()).sort((a, b) => a.raw_material_id.localeCompare(b.raw_material_id));
@@ -1265,11 +1271,26 @@ router.patch(
         where: { table_id: { in: tableIds }, status: "active" },
         select: { id: true }
       });
+      const openOrder = body.status === "unavailable"
+        ? await tx.diningOrder.findFirst({
+            where: {
+              dining_session: { table_id: { in: tableIds }, status: "active" },
+              status: { in: [...OPEN_DINING_ORDER_STATUSES] }
+            },
+            select: { status: true, dining_session: { select: { status: true } } }
+          })
+        : null;
       const reservationHold = await hasReservationHold(tx, tableIds, combination?.id);
       assertCanChangeTableAvailability({
         ...currentState,
         has_active_session: currentState.has_active_session || Boolean(activeSession),
-        has_reservation_hold: reservationHold
+        has_reservation_hold: reservationHold,
+        has_open_order: openOrder
+          ? isOpenUnpaidDiningOrder({
+              status: openOrder.status,
+              session_status: openOrder.dining_session.status
+            })
+          : false
       }, body.status);
 
       if (combination || linkedMembers.length > 0) {

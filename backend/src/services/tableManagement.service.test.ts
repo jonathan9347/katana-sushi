@@ -8,6 +8,7 @@ import {
   assertCanLinkUnavailableTable,
   assertCanUncombineTable,
   getNextTableNumber,
+  isOpenUnpaidDiningOrder,
   type ManagedTableState
 } from "./tableManagement.service";
 
@@ -42,7 +43,7 @@ test("blocks seat edits and archive when a table is occupied or archived", () =>
 test("blocks manual unavailability for occupied or linked tables", () => {
   assert.throws(
     () => assertCanChangeTableAvailability(table({ status: "occupied" }), "unavailable"),
-    /seated customer/
+    /active session/
   );
   assert.throws(
     () => assertCanChangeTableAvailability(table({ linked_to_table_id: "table-2" }), "available"),
@@ -54,20 +55,58 @@ test("blocks manual unavailability for occupied or linked tables", () => {
   );
 });
 
-test("uncombine is allowed only for available groups without sessions or reservation holds", () => {
+test("completed orders on closed sessions do not prevent uncombining a free group", () => {
+  const completedOrders = ["completed", "paid", "cancelled", "voided", "released"].map((status) => ({
+    status,
+    session_status: "closed"
+  }));
+  const hasOpenOrder = completedOrders.some(isOpenUnpaidDiningOrder);
+  assert.equal(hasOpenOrder, false);
+  assert.doesNotThrow(() => assertCanUncombineTable(table({ has_open_order: hasOpenOrder })));
+});
+
+test("an active session prevents uncombining and marking a group unavailable", () => {
   assert.doesNotThrow(() => assertCanUncombineTable(table()));
   assert.throws(
     () => assertCanUncombineTable(table({ status: "occupied", has_active_session: true })),
     /active session/
   );
   assert.throws(
+    () => assertCanChangeTableAvailability(table({ status: "occupied", has_active_session: true }), "unavailable"),
+    /active session/
+  );
+});
+
+test("an unpaid open order on an active session prevents uncombining and marking unavailable", () => {
+  const openOrder = { status: "committed", session_status: "active" };
+  assert.equal(isOpenUnpaidDiningOrder(openOrder), true);
+  assert.throws(
+    () => assertCanUncombineTable(table({ has_active_session: true, has_open_order: true })),
+    /unpaid open order/
+  );
+  assert.throws(
+    () => assertCanChangeTableAvailability(
+      table({ has_active_session: true, has_open_order: true }),
+      "unavailable"
+    ),
+    /unpaid open order/
+  );
+  assert.equal(isOpenUnpaidDiningOrder({ status: "cancelled", session_status: "active" }), false);
+  assert.equal(isOpenUnpaidDiningOrder({ status: "committed", session_status: "closed" }), false);
+});
+
+test("a confirmed reservation hold prevents uncombining and marking unavailable", () => {
+  assert.throws(
     () => assertCanUncombineTable(table({ has_reservation_hold: true })),
     /held for a reservation/
   );
   assert.throws(
-    () => assertCanUncombineTable(table({ has_active_order: true })),
-    /with an order/
+    () => assertCanChangeTableAvailability(table({ has_reservation_hold: true }), "unavailable"),
+    /held for a reservation/
   );
+});
+
+test("uncombine still requires an available group", () => {
   assert.throws(
     () => assertCanUncombineTable(table({ status: "unavailable" })),
     /available table group/

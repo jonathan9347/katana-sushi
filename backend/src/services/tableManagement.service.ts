@@ -9,8 +9,15 @@ export type ManagedTableState = {
   has_linked_tables?: boolean;
   has_seated_customer?: boolean;
   has_reservation_hold?: boolean;
-  has_active_order?: boolean;
+  has_open_order?: boolean;
 };
+
+export const OPEN_DINING_ORDER_STATUSES = ["committed", "reserved", "prepared", "ready"] as const;
+
+export function isOpenUnpaidDiningOrder(order: { status: string; session_status: string }) {
+  return order.session_status === "active" &&
+    OPEN_DINING_ORDER_STATUSES.includes(order.status.toLowerCase() as typeof OPEN_DINING_ORDER_STATUSES[number]);
+}
 
 function assertTableIsLive(table: ManagedTableState) {
   if (table.is_archived) {
@@ -41,14 +48,20 @@ export function assertCanArchiveTable(table: ManagedTableState) {
 
 export function assertCanChangeTableAvailability(table: ManagedTableState, status: "available" | "unavailable") {
   assertTableIsLive(table);
-  assertTableHasNoSession(table);
   if (table.linked_to_table_id) {
     throw new InventoryError("A linked table becomes available automatically when the seated party checks out.", "TABLE_LINKED", 409);
   }
-  if (status === "unavailable" && table.has_reservation_hold) {
-    throw new InventoryError("A table held for a reservation cannot be marked unavailable.", "TABLE_RESERVED", 409);
-  }
-  if (status === "available" && table.status.trim().toLowerCase() === "occupied") {
+  if (status === "unavailable") {
+    if (table.has_reservation_hold) {
+      throw new InventoryError("A table held for a reservation cannot be marked unavailable.", "TABLE_RESERVED", 409);
+    }
+    if (table.has_open_order) {
+      throw new InventoryError("An unpaid open order on an active session prevents this table from being marked unavailable.", "TABLE_ORDER_ACTIVE", 409);
+    }
+    if (table.has_active_session || table.status.trim().toLowerCase() === "occupied") {
+      throw new InventoryError("A table with an active session cannot be marked unavailable.", "TABLE_OCCUPIED", 409);
+    }
+  } else if (table.has_active_session || table.status.trim().toLowerCase() === "occupied") {
     throw new InventoryError("An occupied table is released only when its dining session is checked out.", "TABLE_OCCUPIED", 409);
   }
 }
@@ -58,14 +71,17 @@ export function assertCanUncombineTable(table: ManagedTableState) {
   if (table.linked_to_table_id) {
     throw new InventoryError("Uncombine from the primary table in the group.", "TABLE_LINKED", 409);
   }
-  if (table.has_active_session) {
-    throw new InventoryError("A table group with an active session cannot be uncombined.", "TABLE_OCCUPIED", 409);
-  }
   if (table.has_reservation_hold) {
     throw new InventoryError("A table group held for a reservation cannot be uncombined.", "TABLE_RESERVED", 409);
   }
-  if (table.has_active_order) {
-    throw new InventoryError("A table group with an order cannot be uncombined.", "TABLE_ORDER_ACTIVE", 409);
+  if (table.has_open_order) {
+    throw new InventoryError("An unpaid open order on an active session prevents this table group from being uncombined.", "TABLE_ORDER_ACTIVE", 409);
+  }
+  if (table.has_active_session) {
+    throw new InventoryError("A table group with an active session cannot be uncombined.", "TABLE_OCCUPIED", 409);
+  }
+  if (table.has_active_session) {
+    throw new InventoryError("A table group with an active session cannot be uncombined.", "TABLE_OCCUPIED", 409);
   }
   if (table.status.trim().toLowerCase() !== "available") {
     throw new InventoryError("Only an available table group can be uncombined.", "TABLE_GROUP_NOT_AVAILABLE", 409);
