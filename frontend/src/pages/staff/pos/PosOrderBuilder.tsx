@@ -281,9 +281,10 @@ export default function PosOrderBuilder({
                       type="button"
                       className={`pos-unlimited-menu-filter${showAllUnlimitedMenuItems ? " is-selected" : ""}`}
                       aria-pressed={showAllUnlimitedMenuItems}
-                      onClick={() => {
+                      onClick={(event) => {
                         setShowAllUnlimitedMenuItems(true);
                         setSelectedCategory("All");
+                        event.currentTarget.closest<HTMLElement>(".pos-menu-card")?.scrollTo({ top: 0 });
                       }}
                     >
                       All
@@ -292,9 +293,10 @@ export default function PosOrderBuilder({
                       type="button"
                       className={`pos-unlimited-menu-filter${!showAllUnlimitedMenuItems ? " is-selected" : ""}`}
                       aria-pressed={!showAllUnlimitedMenuItems}
-                      onClick={() => {
+                      onClick={(event) => {
                         setShowAllUnlimitedMenuItems(false);
                         setSelectedCategory("All");
+                        event.currentTarget.closest<HTMLElement>(".pos-menu-card")?.scrollTo({ top: 0 });
                       }}
                     >
                       Unli included
@@ -326,7 +328,10 @@ export default function PosOrderBuilder({
                   key={name}
                   className={`pos-category-chip${selectedCategory === name ? " is-active" : ""}`}
                   aria-pressed={selectedCategory === name}
-                  onClick={() => setSelectedCategory(name)}
+                  onClick={(event) => {
+                    setSelectedCategory(name);
+                    event.currentTarget.closest<HTMLElement>(".pos-menu-card")?.scrollTo({ top: 0 });
+                  }}
                 >
                   {name}<span>{count}</span>
                 </button>

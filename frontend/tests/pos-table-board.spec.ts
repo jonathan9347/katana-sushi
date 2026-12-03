@@ -80,7 +80,8 @@ async function openPosWithTableMocks(
   onCombine: (sourceTableId: string, targetTableId: string) => void = () => {},
   includeUnlimitedSession = false,
   onAvailabilityChange: (tableId: string, status: string) => void = () => {},
-  onUncombine: (tableId: string) => void = () => {}
+  onUncombine: (tableId: string) => void = () => {},
+  productCount = 1
 ) {
   const mockedTables = tables.map((table) => {
     const rootId = table.linked_to_table_id ?? table.id;
@@ -122,10 +123,10 @@ async function openPosWithTableMocks(
   await page.route("**/api/**", async (route) => {
     const url = new URL(route.request().url());
     if (url.pathname === "/api/products") {
-      await route.fulfill({ json: { products: [{
-        id: "product-1",
-        name: "California Roll",
-        category: "Sushi",
+      await route.fulfill({ json: { products: Array.from({ length: productCount }, (_, index) => ({
+        id: `product-${index + 1}`,
+        name: index === 0 ? "California Roll" : `POS Product ${index + 1}`,
+        category: productCount === 1 ? "Sushi" : `Category ${String(Math.floor(index / 2) + 1).padStart(2, "0")}`,
         price: 100,
         is_available: true,
         available_stock: 10,
@@ -133,7 +134,7 @@ async function openPosWithTableMocks(
           a_la_carte: { allowed: true, classification: "a_la_carte_only" },
           unlimited: { allowed: false, classification: "a_la_carte_only" }
         }
-      }] } });
+      })) } });
       return;
     }
     if (url.pathname === "/api/pos/dining/tables" && route.request().method() === "GET") {
@@ -362,6 +363,65 @@ test("all sixteen tables fit in the table board without scrolling", async ({ pag
     }));
     expect(dimensions.scrollHeight).toBeLessThanOrEqual(dimensions.clientHeight);
     expect(dimensions.lastTableBottom).toBeLessThanOrEqual(dimensions.viewportHeight);
+  }
+});
+
+test("menu header stays pinned while products scroll on desktop and tablet", async ({ page }) => {
+  await openPosWithTableMocks(page, "cashier", undefined, undefined, undefined, false, undefined, undefined, 32);
+  await page.getByRole("button", { name: "Dine-in walk-in", exact: true }).click();
+
+  const menuCard = page.locator(".pos-menu-card");
+  const menuHeader = menuCard.locator(".pos-menu-header");
+  const menuTitle = menuHeader.getByRole("heading", { name: "Menu" });
+  const search = menuHeader.getByRole("searchbox", { name: "Search menu products" });
+  const categories = menuHeader.getByRole("group", { name: "Filter menu by category" });
+
+  for (const viewport of [{ width: 1440, height: 900 }, { width: 1024, height: 900 }]) {
+    await page.setViewportSize(viewport);
+    await expect(menuCard).toBeVisible();
+    const dimensions = await menuCard.evaluate((element) => ({
+      clientHeight: element.clientHeight,
+      scrollHeight: element.scrollHeight
+    }));
+    expect(dimensions.scrollHeight).toBeGreaterThan(dimensions.clientHeight);
+
+    await menuCard.evaluate((element) => element.scrollTo({ top: 320 }));
+    await expect.poll(() => menuCard.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+    await expect(menuTitle).toBeVisible();
+    await expect(search).toBeVisible();
+    await expect(categories).toBeVisible();
+
+    const stickyHeader = await menuHeader.evaluate((element) => {
+      const card = element.closest(".pos-menu-card");
+      const headerRect = element.getBoundingClientRect();
+      const cardRect = card!.getBoundingClientRect();
+      return {
+        position: getComputedStyle(element).position,
+        backgroundColor: getComputedStyle(element).backgroundColor,
+        zIndex: Number(getComputedStyle(element).zIndex),
+        topOffset: Math.abs(headerRect.top - cardRect.top)
+      };
+    });
+    expect(stickyHeader.position).toBe("sticky");
+    expect(stickyHeader.backgroundColor).toBe("rgb(255, 255, 255)");
+    expect(stickyHeader.zIndex).toBeGreaterThan(0);
+    expect(stickyHeader.topOffset).toBeLessThanOrEqual(1);
+
+    const categoryLayout = await categories.evaluate((element) => ({
+      flexWrap: getComputedStyle(element).flexWrap,
+      clientHeight: element.clientHeight,
+      scrollHeight: element.scrollHeight,
+      clientWidth: element.clientWidth,
+      scrollWidth: element.scrollWidth
+    }));
+    expect(categoryLayout.flexWrap).toBe("nowrap");
+    expect(categoryLayout.scrollHeight).toBeLessThanOrEqual(categoryLayout.clientHeight);
+    expect(categoryLayout.scrollWidth).toBeGreaterThan(categoryLayout.clientWidth);
+
+    await categories.getByRole("button", { name: /Category 07/ }).click();
+    await expect.poll(() => menuCard.evaluate((element) => element.scrollTop)).toBe(0);
+    await expect(menuCard.locator(".pos-menu-item")).toHaveCount(2);
+    await categories.getByRole("button", { name: /^All/ }).click();
   }
 });
 
