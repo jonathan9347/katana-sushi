@@ -6,6 +6,7 @@ import { todayManilaDateKey } from "../../../lib/dateTime";
 import { formatDateTime, humanizeEnum, shortRef } from "../../../lib/display";
 import { Button } from "../../../components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "../../../components/ui/card";
+import { SearchableSelect } from "../../../components/ui/SearchableSelect";
 import { Select } from "../../../components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../../../components/ui/table";
 import { InventoryMaterialWithAvailability } from "./types";
@@ -147,10 +148,21 @@ export default function InventoryMovements() {
           </label>
           <label className="grid gap-1 text-xs text-slate-600">
             Material
-            <Select value={materialId} onChange={(event) => changeFilter(() => setMaterialId(event.target.value))}>
-              <option value="">All materials</option>
-              {materialsQuery.data?.map((material) => <option key={material.id} value={material.id}>{material.name}</option>)}
-            </Select>
+            <SearchableSelect
+              ariaLabel="Material"
+              clearable
+              options={[
+                { value: "", label: "All materials" },
+                ...(materialsQuery.data ?? []).map((material) => ({
+                  value: material.id,
+                  label: material.name,
+                  searchText: material.name
+                }))
+              ]}
+              placeholder="All materials"
+              value={materialId}
+              onChange={(materialId) => changeFilter(() => setMaterialId(materialId))}
+            />
           </label>
           <label className="grid gap-1 text-xs text-slate-600">
             Action

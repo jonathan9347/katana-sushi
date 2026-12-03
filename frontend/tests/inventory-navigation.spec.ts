@@ -1,4 +1,12 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
+
+async function chooseMaterial(page: Page, materialName: string, scope: Page | Locator = page) {
+  const field = scope.getByRole("combobox", { name: "Material", exact: true });
+  await field.click();
+  await field.fill(materialName);
+  await page.getByRole("option", { name: new RegExp(materialName, "i") }).click();
+  return field;
+}
 
 async function setStaffRole(page: Page, role: string) {
   await page.addInitScript((staffRole: string) => {
@@ -320,7 +328,7 @@ test("Waste Disposal records stock without asking for or sending a booking link"
   await page.goto("/staff/inventory");
   await page.getByRole("button", { name: "Waste disposal" }).click();
   await expect(page.getByText("Link to booking (optional)")).toHaveCount(0);
-  await page.getByLabel("Material").selectOption("material-waste");
+  await chooseMaterial(page, "Waste Fixture Rice");
   await page.getByLabel("Quantity to dispose").fill("3");
   await page.getByLabel("Notes").fill("Expired stock");
   await page.getByRole("button", { name: "Record disposal" }).click();
@@ -365,7 +373,7 @@ test("Waste Disposal shows server errors without clearing the form", async ({ pa
 
   await page.goto("/staff/inventory");
   await page.getByRole("button", { name: "Waste disposal" }).click();
-  await page.getByLabel("Material").selectOption("material-waste");
+  await chooseMaterial(page, "Waste Fixture Rice");
   await page.getByLabel("Quantity to dispose").fill("3");
   await page.getByLabel("Notes").fill("Expired stock");
   await page.getByRole("button", { name: "Record disposal" }).click();
@@ -411,7 +419,7 @@ test("Batch receiving succeeds when the server responds after the old timeout", 
   await page.goto("/staff/inventory");
   await page.getByRole("button", { name: "Stock In" }).click();
   await page.getByRole("button", { name: "Receive Batch" }).click();
-  await page.getByLabel("Material").selectOption("material-batch");
+  await chooseMaterial(page, "Batch Fixture Rice");
   await page.getByLabel("Batch number").fill("BATCH-TEST-1");
   await page.getByLabel("Quantity").fill("250");
   await page.getByLabel("Expiration date").fill("2026-12-01");
@@ -460,7 +468,7 @@ test("Batch receiving shows server errors and keeps the entered details", async 
   await page.goto("/staff/inventory");
   await page.getByRole("button", { name: "Stock In" }).click();
   await page.getByRole("button", { name: "Receive Batch" }).click();
-  await page.getByLabel("Material").selectOption("material-batch");
+  await chooseMaterial(page, "Batch Fixture Rice");
   await page.getByLabel("Batch number").fill("BATCH-TEST-1");
   await page.getByLabel("Quantity").fill("250");
   await page.getByLabel("Expiration date").fill("2026-12-01");
@@ -470,6 +478,94 @@ test("Batch receiving shows server errors and keeps the entered details", async 
   await expect(page.getByRole("alert")).toContainText("That batch number already exists.");
   await expect(page.getByLabel("Batch number")).toHaveValue("BATCH-TEST-1");
   await expect(page.getByLabel("Quantity")).toHaveValue("250");
+});
+
+test("Receive New Batch material search filters, selects and closes on Escape", async ({ page }) => {
+  await setStaffRole(page, "admin");
+  await page.route("**/api/inventory/materials", async (route) => {
+    await route.fulfill({
+      json: {
+        materials: [
+          { id: "material-rice", name: "Rice", category: "Raw Material", unit: "g", current_stock: 100, available_quantity: 100, reorder_level: 5, cost_per_unit: 0.5 },
+          { id: "material-crabstick", name: "Crabstick", category: "Raw Material", unit: "g", current_stock: 50, available_quantity: 50, reorder_level: 5, cost_per_unit: 1 }
+        ]
+      }
+    });
+  });
+  await page.route("**/api/inventory/batches*", async (route) => {
+    await route.fulfill({ json: { batches: [] } });
+  });
+  await page.route("**/api/inventory/batches/expiring*", async (route) => {
+    await route.fulfill({ json: { batches: [] } });
+  });
+
+  await page.goto("/staff/inventory");
+  await page.getByRole("button", { name: "Stock In" }).click();
+  await page.getByRole("button", { name: "Receive Batch" }).click();
+
+  const dialog = page.getByRole("dialog");
+  const material = dialog.getByRole("combobox", { name: "Material" });
+  await material.click();
+  await material.fill("  cRaB   ");
+  const optionList = page.getByRole("listbox", { name: "Material options", exact: true });
+  await expect(optionList.getByRole("option")).toHaveCount(1);
+  await expect(optionList.getByRole("option", { name: "Crabstick (g)" })).toBeVisible();
+  await material.press("Escape");
+  await expect(material).toHaveAttribute("aria-expanded", "false");
+  await expect(dialog.getByRole("heading", { name: "Receive New Batch" })).toBeVisible();
+
+  await material.fill("missing ingredient");
+  await expect(page.getByText("No matching material")).toBeVisible();
+  await material.fill("Crabstick");
+  await page.getByRole("option", { name: "Crabstick (g)" }).click();
+  await expect(material).toHaveValue("Crabstick (g)");
+  await expect(material).toHaveAttribute("aria-expanded", "false");
+});
+
+test("Product recipe material search submits the selected material ID", async ({ page }) => {
+  await setStaffRole(page, "admin");
+  await page.route("**/api/inventory/materials", async (route) => {
+    await route.fulfill({
+      json: {
+        materials: [
+          { id: "material-rice", name: "Rice", category: "Raw Material", unit: "g", current_stock: 100, available_quantity: 100, reorder_level: 5, cost_per_unit: 0.5 },
+          { id: "material-crabstick", name: "Crabstick", category: "Raw Material", unit: "g", current_stock: 50, available_quantity: 50, reorder_level: 5, cost_per_unit: 1 }
+        ]
+      }
+    });
+  });
+  await page.route("**/api/products", async (route) => {
+    if (route.request().method() === "POST") {
+      await route.fulfill({ json: { product: { id: "product-searchable" } } });
+      return;
+    }
+    await route.fulfill({ json: { products: [] } });
+  });
+  let recipeBody: { ingredients?: Array<{ rawMaterialId: string; quantity: number; unit: string }> } | undefined;
+  await page.route("**/api/products/product-searchable/recipe", async (route) => {
+    recipeBody = route.request().postDataJSON();
+    await route.fulfill({ json: {} });
+  });
+
+  await page.goto("/staff/inventory");
+  await page.getByRole("button", { name: "Menu products" }).click();
+  await page.getByRole("button", { name: "Add New Product" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("Product Name").fill("Searchable Recipe Roll");
+  await dialog.getByLabel("Price").fill("250");
+  await dialog.getByRole("button", { name: "Add Ingredient" }).click();
+
+  const ingredient = dialog.getByRole("combobox", { name: "Recipe ingredient material" });
+  await ingredient.click();
+  await ingredient.fill("crab");
+  await expect(page.getByRole("option", { name: "Crabstick" })).toBeVisible();
+  await page.getByRole("option", { name: "Crabstick" }).click();
+  await expect(ingredient).toHaveValue("Crabstick");
+  await dialog.getByRole("button", { name: "Create Product" }).click();
+
+  await expect.poll(() => recipeBody).toEqual({
+    ingredients: [{ rawMaterialId: "material-crabstick", quantity: 1, unit: "g" }]
+  });
 });
 
 test("Stock uses PAR level wording while retaining the reorder API field", async ({ page }) => {
@@ -540,7 +636,7 @@ test("typing in material, stock count, and batch dialogs keeps focus in the acti
 
   await page.getByRole("button", { name: "Stock count" }).click();
   const physicalCount = page.getByLabel("Physical count");
-  await page.getByRole("dialog").getByLabel("Material").selectOption("material-focus");
+  await chooseMaterial(page, "Focus Fixture Rice", page.getByRole("dialog"));
   await physicalCount.click();
   await physicalCount.pressSequentially("25");
   await expect(physicalCount).toBeFocused();
@@ -554,7 +650,7 @@ test("typing in material, stock count, and batch dialogs keeps focus in the acti
 
   await page.getByRole("button", { name: "Stock In" }).click();
   await page.getByRole("button", { name: "Receive Batch" }).click();
-  await page.getByRole("dialog").getByLabel("Material").selectOption("material-focus");
+  await chooseMaterial(page, "Focus Fixture Rice", page.getByRole("dialog"));
   const batchNumber = page.getByLabel("Batch number");
   await batchNumber.click();
   await batchNumber.pressSequentially("BATCH-FOCUS-1");
@@ -611,7 +707,7 @@ test("expired batches can be disposed from both expiry alerts and the batch list
   await page.getByRole("button", { name: "Dispose Now" }).last().click();
 
   await expect(page.getByRole("heading", { name: "Dispose / Waste Product" })).toBeVisible();
-  await expect(page.getByLabel("Material")).toHaveValue("material-expired");
+  await expect(page.getByLabel("Material")).toHaveValue("Expired Tuna — 12 g available");
   await expect(page.getByLabel("Batch (optional — auto FEFO if not selected)")).toHaveValue("batch-expired");
   await expect(page.getByLabel("Quantity to dispose")).toHaveValue("12");
 });

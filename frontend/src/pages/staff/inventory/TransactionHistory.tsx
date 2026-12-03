@@ -6,6 +6,7 @@ import { api } from "../../../lib/api";
 import { formatDateTime, humanizeEnum, shortRef } from "../../../lib/display";
 import { Button } from "../../../components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "../../../components/ui/card";
+import { SearchableSelect } from "../../../components/ui/SearchableSelect";
 import { Select } from "../../../components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../../../components/ui/table";
 import { InventoryTransaction, RawMaterial } from "./types";
@@ -231,14 +232,21 @@ export default function TransactionHistory() {
             </>
           ) : (
             <>
-              <Select value={materialId} onChange={(event) => setMaterialId(event.target.value)}>
-                <option value="">All materials</option>
-                {materialsQuery.data?.map((material) => (
-                  <option key={material.id} value={material.id}>
-                    {material.name}
-                  </option>
-                ))}
-              </Select>
+              <SearchableSelect
+                ariaLabel="Filter transactions by material"
+                clearable
+                options={[
+                  { value: "", label: "All materials" },
+                  ...(materialsQuery.data ?? []).map((material) => ({
+                    value: material.id,
+                    label: material.name,
+                    searchText: material.name
+                  }))
+                ]}
+                placeholder="All materials"
+                value={materialId}
+                onChange={setMaterialId}
+              />
               <Select value={materialType} onChange={(event) => setMaterialType(event.target.value)}>
                 <option value="">All movement types</option>
                 <option value="add">Add</option>

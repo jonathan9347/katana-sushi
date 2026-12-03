@@ -6,6 +6,7 @@ import { api } from "../../../lib/api";
 import { formatDateTime, formatDate, humanizeEnum, shortRef } from "../../../lib/display";
 import { Button } from "../../../components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "../../../components/ui/card";
+import { SearchableSelect } from "../../../components/ui/SearchableSelect";
 import { Select } from "../../../components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../../../components/ui/table";
 import { InventoryTransaction, MaterialBatch, RawMaterial } from "./types";
@@ -184,24 +185,23 @@ export default function WasteDisposal({
           <form className="grid gap-4" onSubmit={handleSubmit}>
             <label className="grid gap-1 text-sm">
               Material
-              <Select
+              <SearchableSelect
                 required
+                options={(materialsQuery.data ?? []).map((material) => ({
+                  value: material.id,
+                  label: `${material.name} — ${Number(material.available_quantity).toLocaleString()} ${material.unit} available`,
+                  searchText: material.name
+                }))}
+                placeholder="Select material"
                 value={wasteForm.raw_material_id}
-                onChange={(event) =>
+                onChange={(materialId) =>
                   setWasteForm((current) => ({
                     ...current,
-                    raw_material_id: event.target.value,
+                    raw_material_id: materialId,
                     batch_id: ""
                   }))
                 }
-              >
-                <option value="">Select material</option>
-                {materialsQuery.data?.map((material) => (
-                  <option key={material.id} value={material.id}>
-                    {material.name} — {Number(material.available_quantity).toLocaleString()} {material.unit} available
-                  </option>
-                ))}
-              </Select>
+              />
             </label>
 
             {wasteForm.raw_material_id && (

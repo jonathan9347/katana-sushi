@@ -21,6 +21,7 @@ import { humanizeEnum, shortRef } from "../../../lib/display";
 import { Button } from "../../../components/ui/button";
 import { Card, CardContent } from "../../../components/ui/card";
 import { Dialog } from "../../../components/ui/dialog";
+import { SearchableSelect } from "../../../components/ui/SearchableSelect";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../../../components/ui/table";
 import { MaterialBatch, RawMaterial, StaffRole } from "./types";
 
@@ -845,19 +846,17 @@ export default function MaterialsList({ role, onNavigateStockView, onOpenReserva
         >
           <label className="grid gap-1 text-sm">
             Material
-            <select
+            <SearchableSelect
               required
-              className="h-10 rounded-md border border-slate-300 px-3"
+              options={(materialsQuery.data ?? []).map((material) => ({
+                value: material.id,
+                label: `${material.name} — ${Number(material.current_stock).toLocaleString()} ${material.unit} on hand`,
+                searchText: material.name
+              }))}
+              placeholder="Select material"
               value={stockCountForm.raw_material_id}
-              onChange={(event) => setStockCountForm({ ...stockCountForm, raw_material_id: event.target.value })}
-            >
-              <option value="">Select material</option>
-              {(materialsQuery.data ?? []).map((material) => (
-                <option key={material.id} value={material.id}>
-                  {material.name} — {Number(material.current_stock).toLocaleString()} {material.unit} on hand
-                </option>
-              ))}
-            </select>
+              onChange={(materialId) => setStockCountForm({ ...stockCountForm, raw_material_id: materialId })}
+            />
           </label>
           <label className="grid gap-1 text-sm">
             Physical count

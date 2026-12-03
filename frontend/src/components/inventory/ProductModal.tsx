@@ -4,6 +4,7 @@ import { Plus, Trash2 } from "lucide-react";
 import { api, resolveImageUrl } from "../../lib/api";
 import { Button } from "../ui/button";
 import { Dialog } from "../ui/dialog";
+import { SearchableSelect } from "../ui/SearchableSelect";
 import { Select } from "../ui/select";
 import { MenuProduct } from "./ProductCard";
 
@@ -421,14 +422,18 @@ export default function ProductModal({
 
                 return (
                   <div key={ingredient.rowId} className="grid gap-2 rounded-md border border-slate-200 p-2 md:grid-cols-[1fr_120px_120px_48px]">
-                    <Select value={ingredient.rawMaterialId} onChange={(event) => selectMaterial(ingredient.rowId, event.target.value)}>
-                      <option value="">Select material</option>
-                      {(materialsQuery.data ?? []).map((materialOption) => (
-                        <option key={materialOption.id} value={materialOption.id}>
-                          {materialOption.name}
-                        </option>
-                      ))}
-                    </Select>
+                    <SearchableSelect
+                      ariaLabel="Recipe ingredient material"
+                      clearable
+                      options={(materialsQuery.data ?? []).map((materialOption) => ({
+                        value: materialOption.id,
+                        label: materialOption.name,
+                        searchText: materialOption.name
+                      }))}
+                      placeholder="Select material"
+                      value={ingredient.rawMaterialId}
+                      onChange={(materialId) => selectMaterial(ingredient.rowId, materialId)}
+                    />
                     <input
                       className="h-10 rounded-md border border-slate-300 px-3 text-sm outline-none focus:border-red-700 focus:ring-2 focus:ring-red-100"
                       min="1"

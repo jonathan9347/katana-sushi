@@ -7,6 +7,7 @@ import { formatManilaDate } from "../../../lib/dateTime";
 import { Button } from "../../../components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "../../../components/ui/card";
 import { Dialog } from "../../../components/ui/dialog";
+import { SearchableSelect } from "../../../components/ui/SearchableSelect";
 import { Select } from "../../../components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../../../components/ui/table";
 import { MaterialBatch, RawMaterial } from "./types";
@@ -289,14 +290,21 @@ export default function BatchManagement({
             Batch & Expiration Tracking
           </CardTitle>
           <div className="flex flex-wrap gap-2">
-            <Select value={materialFilter} onChange={(event) => setMaterialFilter(event.target.value)}>
-              <option value="">All materials</option>
-              {materialsQuery.data?.map((material) => (
-                <option key={material.id} value={material.id}>
-                  {material.name}
-                </option>
-              ))}
-            </Select>
+            <SearchableSelect
+              ariaLabel="Filter batches by material"
+              clearable
+              options={[
+                { value: "", label: "All materials" },
+                ...(materialsQuery.data ?? []).map((material) => ({
+                  value: material.id,
+                  label: material.name,
+                  searchText: material.name
+                }))
+              ]}
+              placeholder="All materials"
+              value={materialFilter}
+              onChange={setMaterialFilter}
+            />
             <Button
               variant={batchSortMode === "expiration" ? "default" : "outline"}
               onClick={() => setBatchSortMode((current) => current === "received" ? "expiration" : "received")}
@@ -393,14 +401,17 @@ export default function BatchManagement({
         <form className="grid gap-4" onSubmit={handleSubmit}>
           <label className="grid gap-1 text-sm">
             Material
-            <Select required value={batchForm.raw_material_id} onChange={(event) => handleMaterialChange(event.target.value)}>
-              <option value="">Select material</option>
-              {materialsQuery.data?.map((material) => (
-                <option key={material.id} value={material.id}>
-                  {material.name} ({material.unit})
-                </option>
-              ))}
-            </Select>
+            <SearchableSelect
+              required
+              options={(materialsQuery.data ?? []).map((material) => ({
+                value: material.id,
+                label: `${material.name} (${material.unit})`,
+                searchText: material.name
+              }))}
+              placeholder="Select material"
+              value={batchForm.raw_material_id}
+              onChange={handleMaterialChange}
+            />
           </label>
           <label className="grid gap-1 text-sm">
             Batch number
