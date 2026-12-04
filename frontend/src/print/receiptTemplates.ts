@@ -170,6 +170,8 @@ export function renderOrderSlip(
     tableTotal?: number | null;
     orderType?: string;
     customerName?: string | null;
+    pickupTime?: string | null;
+    paymentNote?: string | null;
     stationTitle?: string;
     slipNumber?: number;
     slipCount?: number;
@@ -197,6 +199,8 @@ export function renderOrderSlip(
     ${labelValue("DATE", formatDateTime(order.created_at))}
     ${labelValue("CASHIER", options.cashierName ?? "Cashier")}
     ${labelValue("CUSTOMER", options.customerName ?? order.customer_name)}
+    ${options.pickupTime ? `<div class="pickup-time-block"><span>PICKUP TIME</span><strong>${escapeHtml(options.pickupTime)}</strong></div>` : ""}
+    ${options.paymentNote ? labelValue("PAYMENT", options.paymentNote) : ""}
     ${options.roundNumber == null ? "" : labelValue("ROUND", options.roundNumber)}
     ${options.guestsAdded == null || options.guestsAdded <= 0 ? "" : labelValue("GUESTS ADDED", `+${options.guestsAdded} guests`)}
     ${divider(true)}
@@ -215,6 +219,8 @@ export function renderOrderSlipPages(
     tableTotal?: number | null;
     orderType?: string;
     customerName?: string | null;
+    pickupTime?: string | null;
+    paymentNote?: string | null;
     roundNumber?: number | null;
     guestsAdded?: number | null;
     isReprint?: boolean;

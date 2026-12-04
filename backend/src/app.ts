@@ -5126,11 +5126,20 @@ app.get("/api/staff/reservations/overview/pickup", async (req, res, next) => {
         payment_method: true,
         customer_name: true,
         created_at: true,
+        pickup_time: true,
         ready_at: true,
         total: true,
         items: {
           orderBy: { created_at: "asc" },
-          select: { name_snapshot: true, quantity: true, total_price: true }
+          select: {
+            id: true,
+            selling_product_id: true,
+            name_snapshot: true,
+            quantity: true,
+            unit_price: true,
+            total_price: true,
+            selling_product: { select: { kitchen_station: true } }
+          }
         }
       },
       orderBy: [{ created_at: "asc" }, { order_number: "asc" }]
@@ -5144,11 +5153,16 @@ app.get("/api/staff/reservations/overview/pickup", async (req, res, next) => {
         payment_method: order.payment_method,
         customer_name: order.customer_name,
         created_at: order.created_at,
+        pickup_time: order.pickup_time,
         ready_at: order.ready_at,
         total: order.total,
         items: order.items.map((item) => ({
+          id: item.id,
+          selling_product_id: item.selling_product_id,
           name: item.name_snapshot,
           quantity: item.quantity,
+          unit_price: item.unit_price,
+          selling_product: { kitchen_station: item.selling_product?.kitchen_station ?? null },
           total_price: item.total_price
         }))
       }))

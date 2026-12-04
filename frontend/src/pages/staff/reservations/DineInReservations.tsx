@@ -13,6 +13,10 @@ import { api } from "../../../lib/api";
 import { getApiErrorMessage } from "../../../lib/errors";
 import { formatManilaDate, formatManilaDateTime, formatTime12, manilaDateKey, todayManilaDateKey } from "../../../lib/dateTime";
 import { humanizeEnum, shortRef } from "../../../lib/display";
+import { useToast } from "../../../hooks/useToast";
+import type { KitchenStation } from "../../../lib/kitchenStation";
+import { defaultSystemSettings, fetchSystemSettings } from "../../../lib/systemSettings";
+import { printDiningOrderSlip, type CommittedDiningOrder } from "../pos/DiningService";
 import "../../../styles/staff-redesign.css";
 
 type ReservationView = "tables" | "catering" | "pickup";
@@ -40,9 +44,19 @@ type PickupOrder = {
   payment_method: string | null;
   customer_name: string;
   created_at: string;
+  pickup_time: string | null;
   ready_at: string | null;
   total: number;
-  items: Array<{ name: string; quantity: number; total_price: number }>;
+  items: Array<{
+    id: string;
+    selling_product_id: string | null;
+    name: string;
+    quantity: number;
+    unit_price: number;
+    total_price: number;
+    notes?: string | null;
+    selling_product: { kitchen_station: KitchenStation | null } | null;
+  }>;
 };
 
 type CateringPaymentRecord = {
@@ -113,6 +127,45 @@ function formatStatus(status: string) {
 
 function formatMoney(value: number) {
   return new Intl.NumberFormat("en-PH", { style: "currency", currency: "PHP" }).format(value);
+}
+
+function pickupPaymentNote(order: PickupOrder) {
+  if (order.payment_plan === "pay_at_pickup") return "Pay at counter";
+  const method = order.payment_method ? humanizeEnum(order.payment_method) : "Online";
+  return order.payment_status === "paid" ? `Paid via ${method}` : `${method} payment pending`;
+}
+
+function canPrintPickupSlips(order: PickupOrder) {
+  return ["confirmed", "preparing", "ready"].includes(order.status);
+}
+
+function pickupOrderSlip(order: PickupOrder): CommittedDiningOrder {
+  return {
+    id: order.order_number,
+    dining_session_id: "",
+    order_number: order.order_number,
+    table_number_snapshot: null,
+    created_at: order.created_at,
+    customer_name: order.customer_name,
+    items: order.items.map((item) => ({
+      id: item.id,
+      name_snapshot: item.name,
+      quantity: item.quantity,
+      unit_price: item.unit_price,
+      total_price: item.total_price,
+      notes: item.notes ?? null,
+      selling_product: { kitchen_station: item.selling_product?.kitchen_station ?? null }
+    }))
+  };
+}
+
+function currentStaffName() {
+  try {
+    const user = JSON.parse(localStorage.getItem("katana_user") ?? "{}") as { name?: unknown };
+    return typeof user.name === "string" && user.name.trim() ? user.name.trim() : "Staff";
+  } catch {
+    return "Staff";
+  }
 }
 
 function parseReservationDateTime(value: string | null | undefined) {
@@ -252,11 +305,13 @@ export default function DineInReservations() {
   const [dateFilter, setDateFilter] = useState<"any" | "today" | "tomorrow" | "next7">("any");
   const [calendarMode, setCalendarMode] = useState<"list" | "calendar">("list");
   const [drawer, setDrawer] = useState<ReservationDrawer | null>(null);
+  const [pickupPrintPrompt, setPickupPrintPrompt] = useState<PickupOrder | null>(null);
   const [paymentReservation, setPaymentReservation] = useState<StaffReservation | null>(null);
   const [paymentReservationData, setPaymentReservationData] = useState<ReservationReceiptData | null>(null);
   const [cateringActionLoading, setCateringActionLoading] = useState(false);
   const previousPickupStatuses = useRef<Map<string, PickupOrder["status"]> | null>(null);
   const queryClient = useQueryClient();
+  const { toast } = useToast();
   const canUpdatePickup = ["admin", "cashier", "chef"].includes(role);
 
   const reservationsQuery = useQuery<StaffReservation[]>({
@@ -276,14 +331,21 @@ export default function DineInReservations() {
     enabled: currentView === "pickup",
     refetchInterval: 15_000
   });
+  const systemSettingsQuery = useQuery({
+    queryKey: ["system-settings"],
+    queryFn: fetchSystemSettings
+  });
   const pickupStatusMutation = useMutation({
     mutationFn: async (input: { order: PickupOrder; status: "preparing" | "ready" | "declined" }) => {
       await api.patch(`/api/admin/takeout/orders/${encodeURIComponent(input.order.order_number)}/status`, {
         status: input.status
       });
     },
-    onSuccess: async () => {
+    onSuccess: async (_response, input) => {
       await queryClient.invalidateQueries({ queryKey: ["staff-reservation-pickup-orders"] });
+      if (input.order.status === "pending_approval" && input.status === "preparing") {
+        setPickupPrintPrompt(input.order);
+      }
     }
   });
 
@@ -396,6 +458,46 @@ export default function DineInReservations() {
 
   function updatePickup(order: PickupOrder, status: "preparing" | "ready" | "declined") {
     pickupStatusMutation.mutate({ order, status });
+  }
+
+  function printPickupSlips(order: PickupOrder) {
+    const pickupTime = order.pickup_time
+      ? formatManilaDateTime(order.pickup_time, {
+        weekday: "short",
+        month: "short",
+        day: "numeric",
+        year: "numeric",
+        hour: "numeric",
+        minute: "2-digit"
+      })
+      : "Not scheduled";
+    let printErrorOccurred = false;
+    try {
+      const started = printDiningOrderSlip(pickupOrderSlip(order), false, {
+        cashierName: currentStaffName(),
+        orderType: "PICKUP",
+        customerName: order.customer_name,
+        pickupTime,
+        paymentNote: pickupPaymentNote(order),
+        paperSize: systemSettingsQuery.data?.receipt_paper_size ?? defaultSystemSettings.receipt_paper_size,
+        onError: (error) => {
+          printErrorOccurred = true;
+          console.error("Pickup order slip printing failed", error);
+          toast("Pickup order slips could not be printed.", "error");
+        },
+        onUnassignedStation: (itemCount) => toast(
+          `${itemCount} item${itemCount === 1 ? "" : "s"} ${itemCount === 1 ? "has" : "have"} no kitchen station. Set the station in Menu products.`,
+          "warning"
+        ),
+        onAfterPrint: (slipCount) => toast(
+          slipCount === 1 ? "Order slip printed" : `${slipCount} order slips printed`
+        )
+      });
+      if (!started && !printErrorOccurred) toast("This pickup order is already being printed.", "error");
+    } catch (error) {
+      console.error("Pickup order slip printing failed", error);
+      toast("Pickup order slips could not be printed.", "error");
+    }
   }
 
   async function updateCatering(status: "approve" | "decline" | "start-event" | "no-show" | "complete" | "cancel") {
@@ -868,7 +970,7 @@ export default function DineInReservations() {
                         {order.items.map((item, itemIndex) => (
                           <span key={`${order.order_number}-${itemIndex}`} className="rounded-[6px] bg-[#f4f4f8] px-[9px] py-[3px] text-[12.5px] font-semibold text-[#4a4350]">{item.name} ×{item.quantity}</span>
                         ))}
-                        <span className="rounded-[6px] bg-[#f4f4f8] px-[9px] py-[3px] text-[12.5px] font-semibold text-[#4a4350]">Pay at counter</span>
+                        <span className="rounded-[6px] bg-[#f4f4f8] px-[9px] py-[3px] text-[12.5px] font-semibold text-[#4a4350]">{pickupPaymentNote(order)}</span>
                       </div>
                     </div>
                     <div className="flex flex-col items-end gap-[8px]">
@@ -876,6 +978,12 @@ export default function DineInReservations() {
                         {formatStatus(order.status)}
                       </span>
                       <div className="flex flex-wrap justify-end gap-[8px]">
+                        {canPrintPickupSlips(order) ? (
+                          <Button type="button" variant="outline" className="!border-[#e0dde6] !bg-white !text-[#1c1214]" onClick={(event) => {
+                            event.stopPropagation();
+                            printPickupSlips(order);
+                          }}>Print slips</Button>
+                        ) : null}
                         {order.status === "ready" ? <>
                           <span className="self-center text-sm font-semibold text-emerald-800">Ready for pickup</span>
                           {order.ready_at ? <p className="text-right text-xs font-semibold text-emerald-800">Pickup Time: {formatManilaDateTime(order.ready_at, { hour: "numeric", minute: "2-digit" })}</p> : null}
@@ -919,6 +1027,27 @@ export default function DineInReservations() {
           onClose={() => setCalendarOpen(false)}
         />
       </Dialog>
+      <Dialog
+        open={Boolean(pickupPrintPrompt)}
+        title="Order approved"
+        onClose={() => setPickupPrintPrompt(null)}
+      >
+        {pickupPrintPrompt ? (
+          <div className="grid gap-5">
+            <p className="text-sm text-slate-700">
+              Order approved. Print the kitchen order slips for <strong>{pickupPrintPrompt.customer_name}</strong>?
+            </p>
+            <div className="flex justify-end gap-2">
+              <Button type="button" variant="outline" onClick={() => setPickupPrintPrompt(null)}>Not now</Button>
+              <Button type="button" onClick={() => {
+                const order = pickupPrintPrompt;
+                setPickupPrintPrompt(null);
+                printPickupSlips(order);
+              }}>Print slips</Button>
+            </div>
+          </div>
+        ) : null}
+      </Dialog>
       <BookingDetailsDrawer
         open={Boolean(drawer)}
         title={drawer?.type === "table" ? "Table booking" : drawer?.type === "catering" ? "Catering booking" : "Pickup order"}
@@ -938,7 +1067,8 @@ export default function DineInReservations() {
           <div className="grid gap-4 text-sm text-slate-700">
             <p><strong>Reference:</strong> {shortRef(drawer.item.order_number)}</p>
             <p><strong>Created:</strong> {formatManilaDateTime(drawer.item.created_at)}</p>
-            <p><strong>Payment:</strong> Pay at counter</p>
+            {drawer.item.pickup_time ? <p><strong>Pickup time:</strong> {formatManilaDateTime(drawer.item.pickup_time)}</p> : null}
+            <p><strong>Payment:</strong> {pickupPaymentNote(drawer.item)}</p>
             <ul className="grid gap-2 border-y border-slate-200 py-3">{drawer.item.items.map((item, index) => <li key={`${item.name}-${index}`} className="flex justify-between gap-3"><span>{item.name} ×{item.quantity}</span><strong>{formatMoney(item.total_price)}</strong></li>)}</ul>
             <p className="flex justify-between font-bold"><span>Total</span><span>{formatMoney(drawer.item.total)}</span></p>
           </div>
@@ -954,7 +1084,11 @@ export default function DineInReservations() {
           </div>
         ) : null}
         helperText={drawer?.type === "catering" ? "Open actions to see the full reservation details, record payments, approve, decline or cancel this booking." : undefined}
-        actions={drawer?.type === "catering" ? (
+        actions={drawer?.type === "pickup" && canPrintPickupSlips(drawer.item) ? (
+          <Button type="button" className="flex-1 !border-[#a82e27] !bg-[#a82e27] !text-white hover:!bg-[#7d1511]" onClick={() => printPickupSlips(drawer.item)}>
+            Print slips
+          </Button>
+        ) : drawer?.type === "catering" ? (
           <Button type="button" className="flex-1 !border-[#a82e27] !bg-[#a82e27] !text-white hover:!bg-[#7d1511]" onClick={() => void openCateringPayment(drawer.item)}>
             Open actions →
           </Button>

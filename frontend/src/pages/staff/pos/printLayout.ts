@@ -107,6 +107,9 @@ function stylesheet(profile: PrintProfile) {
     .item-amount { white-space: nowrap; text-align: right; font-weight: 700; }
     .kitchen-station-title { margin: 2mm 0; text-align: center; font-size: 19px; line-height: 1.2; font-weight: 900; letter-spacing: .04em; }
     .slip-pair { margin: 1mm 0; text-align: center; font-size: 12px; font-weight: 700; }
+    .pickup-time-block { margin: 2mm 0; padding: 2mm; border: 2px solid #000; text-align: center; }
+    .pickup-time-block span { display: block; font-size: 10px; font-weight: 700; letter-spacing: .12em; }
+    .pickup-time-block strong { display: block; font-size: 18px; line-height: 1.3; font-weight: 900; }
     .divider { height: 0; margin: 2mm 0; border-top: 1px dashed #000; }
     .heavy-divider { height: 0; margin: 2mm 0; border-top: 4px double #000; }
     .total-block { margin: 2mm 0; text-align: center; }

@@ -306,6 +306,8 @@ export function printDiningOrderSlip(
     paperSize?: string;
     orderType?: string;
     customerName?: string | null;
+    pickupTime?: string | null;
+    paymentNote?: string | null;
     roundNumber?: number | null;
     guestsAdded?: number | null;
     onError?: (error: unknown) => void;
@@ -320,6 +322,8 @@ export function printDiningOrderSlip(
     tableTotal: options.tableTotal,
     orderType: options.orderType,
     customerName: options.customerName,
+    pickupTime: options.pickupTime,
+    paymentNote: options.paymentNote,
     roundNumber: options.roundNumber ?? storedMetadata.roundNumber,
     guestsAdded: options.guestsAdded ?? storedMetadata.guestsAdded,
     isReprint,

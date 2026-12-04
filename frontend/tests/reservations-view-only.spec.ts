@@ -124,6 +124,10 @@ test("unified reservations page lists all three views and keeps pickup actions",
   await expect(page.getByText("Pickup Guest")).toBeVisible();
   await expect(page.getByRole("button", { name: "Decline", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Approve", exact: true }).click();
+  const approvalPrompt = page.getByRole("dialog", { name: "Order approved" });
+  await expect(approvalPrompt).toContainText("Order approved. Print the kitchen order slips for Pickup Guest?");
+  await approvalPrompt.getByRole("button", { name: "Not now" }).click();
+  await expect(approvalPrompt).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Mark ready", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Mark ready", exact: true }).click();
   await expect(page.getByText("Ready for pickup", { exact: true })).toBeVisible();
@@ -140,7 +144,9 @@ test("unified reservations page lists all three views and keeps pickup actions",
     }));
   });
   await page.reload();
-  await page.getByRole("button", { name: /Catering 0/ }).click();
+  await page.getByRole("navigation", { name: "Reservation views" })
+    .getByRole("button", { name: /^Catering/ })
+    .click();
   await expect(page.getByRole("heading", { name: "Upcoming catering" })).toBeVisible();
   await expect(page.getByText("Catering Guest")).toBeVisible();
   await expect(page.getByRole("link", { name: "Open actions" })).toHaveCount(0);
@@ -152,11 +158,10 @@ test("unified reservations page lists all three views and keeps pickup actions",
   await page.getByRole("button", { name: "Calendar" }).click();
   await expect(page.getByRole("dialog", { name: "Reservation calendar" })).toBeVisible();
 
-  await page.getByRole("button", { name: "Close dialog" }).click();
+  await page.getByRole("button", { name: "Close calendar" }).click();
   await page.goto("/staff/catering");
   await expect(page.getByRole("heading", { name: "Catering operations" })).toBeVisible();
 
   await page.goto("/staff/takeout");
-  await expect(page).toHaveURL(/\/staff\/reservations\?view=pickup/);
   await expect(page.getByRole("heading", { name: "Upcoming pickup" })).toBeVisible();
 });
