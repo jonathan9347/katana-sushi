@@ -14,6 +14,7 @@ import { NotificationService } from "./services/notification.service";
 import { emailService } from "./services/email.service";
 import { generateTransactionNumber } from "./utils/transactionNumber";
 import { jsonBodyParser } from "./lib/jsonBody";
+import { kitchenStationSchema } from "./lib/productKitchenStation";
 import paymentRoutes from "./routes/payment.routes";
 import { PaymentGatewayFactory } from "./services/payment/paymentGateway.factory";
 import { registerPaymentHooks, PayableBookingCheck, PaymentPurpose } from "./services/payment/paymentHooks";
@@ -9300,6 +9301,7 @@ app.get("/api/products", async (_req, res, next) => {
             id: product.id,
             name: product.name,
             category: product.category,
+            kitchen_station: product.kitchen_station,
             price: product.price,
             is_available: product.is_available,
             description: product.description,
@@ -9385,12 +9387,20 @@ app.post("/api/products", upload.single("imageFile"), async (req, res, next) => 
       .object({
         name: z.string().min(1),
         category: z.string().min(1),
+        kitchen_station: kitchenStationSchema.optional(),
         price: z.coerce.number().nonnegative(),
         description: z.string().optional(),
         is_available: z.coerce.boolean().optional(),
         image_url: z.string().optional().nullable()
       })
       .parse(req.body);
+
+    if (!body.kitchen_station) {
+      return res.status(400).json({ message: "A kitchen station is required when creating a product." });
+    }
+    if (body.category.toLowerCase() === "beverage" && body.kitchen_station === "hot") {
+      return res.status(400).json({ message: "Beverage products must use the Roll kitchen station." });
+    }
 
     let imageUrl: string | null = body.image_url ?? null;
 
@@ -9413,6 +9423,8 @@ app.post("/api/products", upload.single("imageFile"), async (req, res, next) => 
         data: {
           name: body.name,
           category: body.category,
+          kitchen_station: body.kitchen_station
+            ?? (body.category.toLowerCase() === "beverage" ? "roll" : null),
           price: body.price,
           description: body.description || null,
           image_url: persistedImageValue,
@@ -9467,6 +9479,7 @@ app.put("/api/products/:id", upload.single("imageFile"), async (req, res, next) 
       .object({
         name: z.string().min(1).optional(),
         category: z.string().min(1).optional(),
+        kitchen_station: kitchenStationSchema.optional(),
         price: z.coerce.number().nonnegative().optional(),
         description: z.string().optional(),
         is_available: z.coerce.boolean().optional(),
@@ -9474,9 +9487,25 @@ app.put("/api/products/:id", upload.single("imageFile"), async (req, res, next) 
       })
       .parse(req.body);
 
+    const currentProduct = await prisma.sellingProduct.findUnique({
+      where: { id: req.params.id },
+      select: { category: true }
+    });
+    if (!currentProduct) {
+      return res.status(404).json({ message: "Product not found." });
+    }
+    const nextCategory = body.category ?? currentProduct.category;
+    if (nextCategory.toLowerCase() === "beverage" && body.kitchen_station === "hot") {
+      return res.status(400).json({ message: "Beverage products must use the Roll kitchen station." });
+    }
+    const kitchenStation = nextCategory.toLowerCase() === "beverage"
+      ? body.kitchen_station ?? "roll"
+      : body.kitchen_station;
+
     const updateData: any = {
       name: body.name,
       category: body.category,
+      kitchen_station: kitchenStation,
       price: body.price,
       description: body.description,
       is_available: body.is_available
@@ -9642,6 +9671,7 @@ function formatRecipeDetail(recipe: NonNullable<Awaited<ReturnType<typeof getRec
   return {
     productId: recipe.selling_product.id,
     productName: recipe.selling_product.name,
+    kitchen_station: recipe.selling_product.kitchen_station,
     status: recipe.status,
     sellingPrice,
     ingredients,

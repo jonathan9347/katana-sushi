@@ -553,6 +553,7 @@ test("Product recipe material search submits the selected material ID", async ({
   const dialog = page.getByRole("dialog");
   await dialog.getByLabel("Product Name").fill("Searchable Recipe Roll");
   await dialog.getByLabel("Price").fill("250");
+  await dialog.getByRole("button", { name: "Roll", exact: true }).click();
   await dialog.getByRole("button", { name: "Add Ingredient" }).click();
 
   const ingredient = dialog.getByRole("combobox", { name: "Recipe ingredient material" });
@@ -566,6 +567,68 @@ test("Product recipe material search submits the selected material ID", async ({
   await expect.poll(() => recipeBody).toEqual({
     ingredients: [{ rawMaterialId: "material-crabstick", quantity: 1, unit: "g" }]
   });
+});
+
+test("Product form requires and saves a kitchen station", async ({ page }) => {
+  await setStaffRole(page, "admin");
+  let productRequestBody = "";
+  let productRequestCount = 0;
+  await page.route("**/api/products", async (route) => {
+    if (route.request().method() === "POST") {
+      productRequestCount += 1;
+      productRequestBody = route.request().postData() ?? "";
+      await route.fulfill({ status: 201, json: { product: { id: "product-station" } } });
+      return;
+    }
+    await route.fulfill({ json: { products: [] } });
+  });
+  await page.route("**/api/products/product-station/recipe", async (route) => {
+    await route.fulfill({ json: {} });
+  });
+
+  await page.goto("/staff/inventory");
+  await page.getByRole("button", { name: "Menu products" }).click();
+  await page.getByRole("button", { name: "Add New Product" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("Product Name").fill("Station Test Beverage");
+  await dialog.getByLabel("Category").selectOption("Beverage");
+  await dialog.getByLabel("Price").fill("100");
+
+  const saveButton = dialog.getByRole("button", { name: "Create Product" });
+  await saveButton.click();
+  await expect(dialog.getByText("Choose a kitchen station before saving this product.")).toBeVisible();
+  expect(productRequestCount).toBe(0);
+
+  await dialog.getByRole("button", { name: "Hot", exact: true }).click();
+  await expect(dialog.getByRole("button", { name: "Hot", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await saveButton.click();
+  await expect.poll(() => productRequestBody).toContain("name=\"kitchen_station\"\r\n\r\nhot");
+  expect(productRequestCount).toBe(1);
+});
+
+test("Menu Products displays Hot, Roll, and unassigned station badges", async ({ page }) => {
+  await setStaffRole(page, "admin");
+  await page.route("**/api/products", async (route) => {
+    await route.fulfill({
+      json: {
+        products: [
+          { id: "hot-product", name: "Gyozai", category: "Gyozai", price: 100, kitchen_station: "hot" },
+          { id: "roll-product", name: "Iced Tea", category: "Beverage", price: 80, kitchen_station: "roll" },
+          { id: "unassigned-product", name: "Unknown Roll", category: "Classic Roll", price: 120, kitchen_station: null }
+        ]
+      }
+    });
+  });
+
+  await page.goto("/staff/inventory");
+  await page.getByRole("button", { name: "Menu products" }).click();
+
+  const hotCard = page.locator("article").filter({ hasText: "Gyozai" });
+  const rollCard = page.locator("article").filter({ hasText: "Iced Tea" });
+  const unassignedCard = page.locator("article").filter({ hasText: "Unknown Roll" });
+  await expect(hotCard.getByText("Hot", { exact: true })).toBeVisible();
+  await expect(rollCard.getByText("Roll", { exact: true })).toBeVisible();
+  await expect(unassignedCard.getByText("No station", { exact: true })).toBeVisible();
 });
 
 test("Stock uses PAR level wording while retaining the reorder API field", async ({ page }) => {

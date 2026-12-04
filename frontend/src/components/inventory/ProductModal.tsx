@@ -2,6 +2,8 @@ import { FormEvent, useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Plus, Trash2 } from "lucide-react";
 import { api, resolveImageUrl } from "../../lib/api";
+import type { KitchenStation } from "../../lib/kitchenStation";
+
 import { Button } from "../ui/button";
 import { Dialog } from "../ui/dialog";
 import { SearchableSelect } from "../ui/SearchableSelect";
@@ -25,6 +27,7 @@ type RecipeFormIngredient = {
 type ProductForm = {
   name: string;
   category: string;
+  kitchen_station: KitchenStation | "";
   price: string;
   description: string;
   imageFile?: File | null;
@@ -47,6 +50,7 @@ type ProductModalProps = {
 const emptyForm: ProductForm = {
   name: "",
   category: "Classic Roll",
+  kitchen_station: "",
   price: "0",
   description: "",
   imageFile: null,
@@ -129,6 +133,7 @@ export default function ProductModal({
       setForm({
         name: product.name,
         category: product.category,
+        kitchen_station: product.kitchen_station ?? "",
         price: String(product.price),
         description: product.description ?? "",
         imageFile: null,
@@ -222,6 +227,11 @@ export default function ProductModal({
       return;
     }
 
+    if (!form.kitchen_station) {
+      setValidationMessage("Choose a kitchen station before saving this product.");
+      return;
+    }
+
     const invalidIngredient = form.ingredients.find(
       (ingredient) => !ingredient.rawMaterialId || !Number.isSafeInteger(Number(ingredient.quantity)) || Number(ingredient.quantity) <= 0 || !ingredient.unit
     );
@@ -292,6 +302,33 @@ export default function ProductModal({
                 ))}
               </Select>
             </label>
+
+            <fieldset className="grid content-start gap-1 text-sm font-medium text-slate-700">
+              <legend>Kitchen station</legend>
+              <div className="grid h-10 grid-cols-2 rounded-md border border-slate-300 bg-slate-50 p-1" role="group" aria-label="Kitchen station">
+                {([
+                  ["hot", "Hot"],
+                  ["roll", "Roll"]
+                ] as const).map(([station, label]) => (
+                  <button
+                    key={station}
+                    type="button"
+                    aria-pressed={form.kitchen_station === station}
+                    className={`rounded px-3 text-sm font-semibold transition ${
+                      form.kitchen_station === station
+                        ? "bg-red-700 text-white shadow-sm"
+                        : "text-slate-600 hover:bg-white"
+                    }`}
+                    onClick={() => setForm((current) => ({ ...current, kitchen_station: station }))}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <span className="text-xs font-normal text-slate-500">
+                Decides which order slip this item prints on.
+              </span>
+            </fieldset>
 
             <label className="grid gap-1 text-sm font-medium text-slate-700">
               <span>Price</span>

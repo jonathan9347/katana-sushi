@@ -82,6 +82,7 @@ export default function SellingProductsList({ role }: SellingProductsListProps) 
       const formData = new FormData();
       formData.append("name", form.name);
       formData.append("category", form.category);
+      formData.append("kitchen_station", form.kitchen_station);
       formData.append("price", String(form.price));
       formData.append("description", form.description || "");
       formData.append("is_available", String(form.is_available));

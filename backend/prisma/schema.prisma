@@ -116,6 +116,7 @@ model SellingProduct {
   name               String
   category           String
   price              Decimal  @db.Decimal(12, 2)
+  kitchen_station    String?
   is_available       Boolean  @default(true)
   is_deleted         Boolean  @default(false)
   is_sold_a_la_carte Boolean  @default(true)

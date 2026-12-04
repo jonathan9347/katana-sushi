@@ -1,3 +1,5 @@
+import type { KitchenStation } from "../../../lib/kitchenStation";
+
 export type StaffRole = "admin" | "inventory_manager" | "cashier" | "receptionist" | "event_coordinator" | "chef" | "staff";
 
 export type RawMaterial = {
@@ -95,6 +97,7 @@ export type SellingProduct = {
   id: string;
   name: string;
   category: string;
+  kitchen_station?: KitchenStation | null;
   price: string | number;
 };
 
@@ -118,6 +121,7 @@ export type RecipeDetailIngredient = {
 export type ProductRecipeDetail = {
   productId: string;
   productName: string;
+  kitchen_station?: KitchenStation | null;
   status?: string;
   sellingPrice: number;
   ingredients: RecipeDetailIngredient[];

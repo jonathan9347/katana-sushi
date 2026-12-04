@@ -1,11 +1,13 @@
 import { Edit } from "lucide-react";
 import { resolveBackendImageUrl, resolveImageUrl } from "../../lib/api";
+import type { KitchenStation } from "../../lib/kitchenStation";
 import { Button } from "../ui/button";
 
 export type MenuProduct = {
   id: string;
   name: string;
   category: string;
+  kitchen_station?: KitchenStation | null;
   price: string | number;
   description?: string | null;
   image_url?: string | null;
@@ -63,9 +65,22 @@ export default function ProductCard({ canEdit, product, onEdit, onToggleAvailabl
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <h3 className="line-clamp-2 font-semibold text-slate-950">{product.name}</h3>
-          <span className="mt-2 inline-flex rounded-full bg-red-50 px-2.5 py-1 text-xs font-semibold text-red-700">
-            {product.category}
-          </span>
+          <div className="mt-2 flex flex-wrap gap-1.5">
+            <span className="inline-flex rounded-full bg-red-50 px-2.5 py-1 text-xs font-semibold text-red-700">
+              {product.category}
+            </span>
+            {product.kitchen_station ? (
+              <span className={`inline-flex rounded-full px-2.5 py-1 text-xs font-semibold ${
+                product.kitchen_station === "hot" ? "bg-orange-50 text-orange-800" : "bg-blue-50 text-blue-800"
+              }`}>
+                {product.kitchen_station === "hot" ? "Hot" : "Roll"}
+              </span>
+            ) : (
+              <span className="inline-flex rounded-full bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-800">
+                No station
+              </span>
+            )}
+          </div>
         </div>
         {canEdit && (
           <Button aria-label={`Edit ${product.name}`} size="sm" variant="ghost" onClick={() => onEdit(product)}>

@@ -1,9 +1,11 @@
 import { create } from "zustand";
+import type { KitchenStation } from "../../../lib/kitchenStation";
 
 export type PosProduct = {
   id: string;
   name: string;
   category: string;
+  kitchen_station?: KitchenStation | null;
   price: string | number;
   image_url?: string | null;
   is_available?: boolean;
