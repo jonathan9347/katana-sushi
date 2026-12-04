@@ -1,6 +1,7 @@
 import { formatCateringEventType, formatVenueType } from "../lib/reservationDetails";
 import type { ReservationReceiptData } from "../components/ui/ReservationReceipt";
 import type { CommittedDiningOrder } from "../pages/staff/pos/DiningService";
+import type { KitchenStation } from "../lib/kitchenStation";
 import { getPrintProfile, USE_DRAWN_LOGO, type PrintProfile } from "./printConfig";
 import { formatCurrency, formatDate, formatDateTime, formatPaymentMethod, humanizeEnum, shortRef } from "./receiptFormatters";
 import { RECEIPT_LOGO_DATA_URL } from "./receiptLogo";
@@ -168,6 +169,12 @@ export function renderOrderSlip(
     cashierName?: string;
     tableTotal?: number | null;
     orderType?: string;
+    customerName?: string | null;
+    stationTitle?: string;
+    slipNumber?: number;
+    slipCount?: number;
+    roundNumber?: number | null;
+    guestsAdded?: number | null;
     isReprint?: boolean;
   } = {}
 ) {
@@ -181,19 +188,63 @@ export function renderOrderSlip(
   const orderTotal = order.items.reduce((sum, item) => sum + Number(item.total_price), 0);
 
   return `${header("ORDER SLIP", false, profile, "receipt-title order-title")}
+    ${options.stationTitle ? `<h1 class="kitchen-station-title">${escapeHtml(options.stationTitle)}</h1>` : ""}
+    ${options.slipNumber && options.slipCount ? `<p class="slip-pair">${options.slipNumber} OF ${options.slipCount}</p>` : ""}
     <div class="not-a-receipt">NOT A RECEIPT</div>
     ${inverseBlock(tableOrType, "table-block")}
     ${options.isReprint ? `<p class="reprint-label">REPRINT</p>` : ""}
     ${labelValue("ORDER NO.", order.order_number)}
     ${labelValue("DATE", formatDateTime(order.created_at))}
     ${labelValue("CASHIER", options.cashierName ?? "Cashier")}
+    ${labelValue("CUSTOMER", options.customerName ?? order.customer_name)}
+    ${options.roundNumber == null ? "" : labelValue("ROUND", options.roundNumber)}
+    ${options.guestsAdded == null || options.guestsAdded <= 0 ? "" : labelValue("GUESTS ADDED", `+${options.guestsAdded} guests`)}
     ${divider(true)}
     ${section("ITEMS", `${items}${divider()}`)}
-    ${row("This order total", formatCurrency(orderTotal), false, true)}
-    ${row("Table total so far", options.tableTotal == null ? "Unavailable" : formatCurrency(options.tableTotal), true, true)}
+    ${row("Station subtotal", formatCurrency(orderTotal), false, true)}
+    ${order.table_number_snapshot === null ? "" : row("Table total so far", options.tableTotal == null ? "Unavailable" : formatCurrency(options.tableTotal), true, true)}
     ${divider(true)}
     <p class="receipt-thanks">End of order slip</p>
     ${feedSpace()}`;
+}
+
+export function renderOrderSlipPages(
+  order: CommittedDiningOrder,
+  options: TemplateOptions & {
+    cashierName?: string;
+    tableTotal?: number | null;
+    orderType?: string;
+    customerName?: string | null;
+    roundNumber?: number | null;
+    guestsAdded?: number | null;
+    isReprint?: boolean;
+  } = {}
+) {
+  const groups: Array<{ station: KitchenStation | null; title: string; items: CommittedDiningOrder["items"] }> = [
+    { station: "hot", title: "HOT KITCHEN", items: [] },
+    { station: "roll", title: "ROLL KITCHEN", items: [] },
+    { station: null, title: "NO STATION SET", items: [] }
+  ];
+
+  for (const item of order.items) {
+    const station = item.selling_product?.kitchen_station ?? item.kitchen_station ?? null;
+    const group = groups.find((candidate) => candidate.station === station) ?? groups[2];
+    group.items.push(item);
+  }
+
+  const slips = groups.filter((group) => group.items.length > 0);
+  return {
+    unassignedItemCount: groups[2].items.length,
+    pages: slips.map((group, index) => renderOrderSlip({
+      ...order,
+      items: group.items
+    }, {
+      ...options,
+      stationTitle: group.title,
+      slipNumber: index + 1,
+      slipCount: slips.length
+    }))
+  };
 }
 
 export function renderBillSlip(preview: BillSlipData, options: TemplateOptions = {}) {

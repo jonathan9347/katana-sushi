@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { renderCateringReceipt } from "../src/print/receiptTemplates";
+import { renderCateringReceipt, renderOrderSlipPages } from "../src/print/receiptTemplates";
 import { RECEIPT_LOGO_DATA_URL } from "../src/print/receiptLogo";
 import { expectPrintLinesWithin32, finishReceiptPrint } from "./printAssertions";
 
@@ -14,7 +14,15 @@ const committedOrder = {
     name_snapshot: "California Roll",
     quantity: 2,
     unit_price: 100,
-    total_price: 200
+    total_price: 200,
+    selling_product: { kitchen_station: "roll" as const }
+  }, {
+    id: "line-2",
+    name_snapshot: "Gyozai",
+    quantity: 1,
+    unit_price: 150,
+    total_price: 150,
+    selling_product: { kitchen_station: "hot" as const }
   }]
 };
 
@@ -44,9 +52,58 @@ async function setUp(page: Page, includeOrder = false) {
     if (hasOrder) localStorage.setItem("katana_last_committed_dining_order_id", "order-1");
     window.print = () => {
       window.parent.document.body.setAttribute("data-print-requested", "true");
+      const count = Number(window.parent.document.body.getAttribute("data-print-count") ?? "0") + 1;
+      window.parent.document.body.setAttribute("data-print-count", String(count));
     };
   }, includeOrder);
 }
+
+test("order slip pages group only Hot, Roll, and unassigned items", () => {
+  const hotOnly = renderOrderSlipPages({
+    ...committedOrder,
+    items: [{ ...committedOrder.items[1] }]
+  });
+  expect(hotOnly.pages).toHaveLength(1);
+  expect(hotOnly.pages[0]).toContain("HOT KITCHEN");
+  expect(hotOnly.pages[0]).toContain("1 OF 1");
+  expect(hotOnly.pages[0]).toContain("Gyozai");
+  expect(hotOnly.pages[0]).not.toContain("California Roll");
+
+  const rollOnly = renderOrderSlipPages({
+    ...committedOrder,
+    items: [{
+      ...committedOrder.items[0],
+      name_snapshot: "Iced Tea"
+    }]
+  });
+  expect(rollOnly.pages).toHaveLength(1);
+  expect(rollOnly.pages[0]).toContain("ROLL KITCHEN");
+  expect(rollOnly.pages[0]).toContain("Iced Tea");
+
+  const mixed = renderOrderSlipPages(committedOrder, { roundNumber: 3, guestsAdded: 2 });
+  expect(mixed.pages).toHaveLength(2);
+  expect(mixed.pages[0]).toContain("HOT KITCHEN");
+  expect(mixed.pages[0]).toContain("1 OF 2");
+  expect(mixed.pages[0]).toContain("ROUND");
+  expect(mixed.pages[0]).toContain("+2 guests");
+  expect(mixed.pages[0]).toContain("DO-PRINT-001");
+  expect(mixed.pages[0]).not.toContain("California Roll");
+  expect(mixed.pages[1]).toContain("ROLL KITCHEN");
+  expect(mixed.pages[1]).toContain("2 OF 2");
+  expect(mixed.pages[1]).toContain("DO-PRINT-001");
+  expect(mixed.pages[1]).not.toContain("Gyozai");
+
+  const unassigned = renderOrderSlipPages({
+    ...committedOrder,
+    items: [{
+      ...committedOrder.items[0],
+      selling_product: { kitchen_station: null }
+    }]
+  });
+  expect(unassigned.unassignedItemCount).toBe(1);
+  expect(unassigned.pages).toHaveLength(1);
+  expect(unassigned.pages[0]).toContain("NO STATION SET");
+});
 
 test("catering receipt normalizes payment status and omits unavailable venue", () => {
   const content = renderCateringReceipt({
@@ -92,6 +149,8 @@ test("printer test slip prints in a hidden iframe with the selected paper profil
   await page.getByText("More", { exact: true }).click();
   await page.getByRole("button", { name: "Print test slip" }).click();
   await expect(page.locator("body")).toHaveAttribute("data-print-requested", "true");
+  await expect(page.locator('iframe[data-receipt-print-frame="true"]')).toHaveCount(1);
+  await expect(page.locator("body")).toHaveAttribute("data-print-count", "1");
   const printFrame = page.locator('iframe[data-receipt-print-frame="true"]');
   await expect(printFrame).toHaveAttribute("title", "Printer test slip");
   const content = page.frameLocator('iframe[data-receipt-print-frame="true"]');
@@ -173,6 +232,9 @@ test("reprinting a committed order prints saved session totals without committin
   await expect(content.locator("body")).toContainText("REPRINT");
   await expect(content.locator("body")).toContainText("DO-PRINT-001");
   await expect(content.locator("body")).toContainText("PHP 350.00");
+  await expect(content.locator(".receipt-page")).toHaveCount(2);
+  await expect(content.locator(".kitchen-station-title")).toHaveText(["HOT KITCHEN", "ROLL KITCHEN"]);
+  await expect(page.locator("body")).toHaveAttribute("data-print-count", "1");
   expect(writeRequests).toEqual([]);
   await finishReceiptPrint(page);
 });
@@ -236,7 +298,12 @@ test("takeout prints the saved receipt after checkout finishes", async ({ page }
           quantity: 1,
           unit_price: 100,
           total_price: 100,
-          selling_product: { name: "California Roll" }
+          selling_product: { name: "California Roll", kitchen_station: "roll" }
+        }, {
+          quantity: 1,
+          unit_price: 50,
+          total_price: 50,
+          selling_product: { name: "Unassigned drink", kitchen_station: null }
         }]
       } } });
       return;
@@ -256,9 +323,15 @@ test("takeout prints the saved receipt after checkout finishes", async ({ page }
   await expect(page.locator('iframe[data-receipt-print-frame="true"]')).toHaveCount(0);
   releaseCheckout();
   await expect(page.locator("body")).toHaveAttribute("data-print-requested", "true");
-  const printFrame = page.locator('iframe[data-receipt-print-frame="true"]');
+  await expect(page.locator('iframe[data-receipt-print-frame="true"]')).toHaveCount(2);
+  const orderSlipFrame = page.locator('iframe[data-receipt-print-frame="true"][title="Order POS-TAKEOUT-001"]');
+  await expect(orderSlipFrame).toHaveCount(1);
+  const orderSlip = page.frameLocator('iframe[data-receipt-print-frame="true"][title="Order POS-TAKEOUT-001"]');
+  await expect(orderSlip.locator(".kitchen-station-title")).toHaveText(["ROLL KITCHEN", "NO STATION SET"]);
+  await expect(page.getByRole("alert")).toContainText("no kitchen station");
+  const printFrame = page.locator('iframe[data-receipt-print-frame="true"]').last();
   await expect(printFrame).toHaveAttribute("title", "Receipt POS-TAKEOUT-001");
-  const content = page.frameLocator('iframe[data-receipt-print-frame="true"]');
+  const content = page.frameLocator('iframe[data-receipt-print-frame="true"][title="Receipt POS-TAKEOUT-001"]');
   await expect(content.locator("body")).toContainText("POS-TAKEOUT-001");
   await expect(content.locator("body")).toContainText("PAID");
   await finishReceiptPrint(page);

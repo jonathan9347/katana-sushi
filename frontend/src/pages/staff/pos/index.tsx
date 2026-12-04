@@ -15,6 +15,7 @@ import { Dialog } from "../../../components/ui/dialog";
 import DiningService, {
   LAST_COMMITTED_ORDER_STORAGE_KEY,
   printDiningOrderSlip,
+  saveOrderSlipPrintMetadata,
   type CommittedDiningOrder
 } from "./DiningService";
 import { printPlainLines, printReceiptDocument } from "./printLayout";
@@ -58,6 +59,7 @@ type PosTransaction = {
     total_price: number;
     selling_product: {
       name: string;
+      kitchen_station?: "hot" | "roll" | null;
     };
   }>;
 };
@@ -180,6 +182,25 @@ function sumOrderLines(items: Array<{ total_price: number | string }>) {
   return items.reduce((sum, item) => sum + Number(item.total_price), 0);
 }
 
+function transactionOrderSlip(transaction: PosTransaction): CommittedDiningOrder {
+  return {
+    id: transaction.id,
+    dining_session_id: "",
+    order_number: transaction.transaction_number,
+    table_number_snapshot: null,
+    customer_name: transaction.customer_name ?? null,
+    created_at: transaction.created_at,
+    items: transaction.items.map((item, index) => ({
+      id: `${transaction.id}-item-${index + 1}`,
+      name_snapshot: item.selling_product.name,
+      quantity: item.quantity,
+      unit_price: item.unit_price,
+      total_price: item.total_price,
+      selling_product: { kitchen_station: item.selling_product.kitchen_station ?? null }
+    }))
+  };
+}
+
 function getApiErrorMessage(error: unknown, fallback: string) {
   if (typeof error === "object" && error && "response" in error) {
     const response = (error as { response?: { data?: { message?: string } } }).response;
@@ -227,6 +248,11 @@ export default function PosPage() {
   const [addingRoundGuests, setAddingRoundGuests] = useState(false);
   const [additionalGuestCount, setAdditionalGuestCount] = useState(0);
   const [pendingUnlimitedRoundId, setPendingUnlimitedRoundId] = useState<string | null>(null);
+  const [pendingUnlimitedRoundMetadata, setPendingUnlimitedRoundMetadata] = useState<{
+    id: string;
+    round_number: number;
+    pax_count: number | null;
+  } | null>(null);
   const [billOutOpen, setBillOutOpen] = useState(false);
   const [billOutStep, setBillOutStep] = useState<"bill" | "payment">("bill");
   const [billOutGuestCount, setBillOutGuestCount] = useState("1");
@@ -438,6 +464,25 @@ export default function PosPage() {
       return response.data.transaction;
     },
     onSuccess: (transaction) => {
+      toast("Payment completed.");
+      const orderSlipStarted = printDiningOrderSlip(transactionOrderSlip(transaction), false, {
+        cashierName: currentCashierName(),
+        orderType: "TAKEOUT",
+        customerName: transaction.customer_name,
+        paperSize: systemSettings.receipt_paper_size,
+        onError: (error) => {
+          console.error("Takeout order slip printing failed", error);
+          toast("Payment completed, but the order slip could not be printed.", "error");
+        },
+        onUnassignedStation: (itemCount) => toast(
+          `${itemCount} item${itemCount === 1 ? "" : "s"} ${itemCount === 1 ? "has" : "have"} no kitchen station. Set the station in Menu products.`,
+          "warning"
+        ),
+        onAfterPrint: (slipCount) => toast(
+          slipCount === 1 ? "Order slip printed" : `${slipCount} order slips printed`
+        )
+      });
+      if (!orderSlipStarted) toast("The takeout order slip is already being printed.", "error");
       printReceipt(transaction, systemSettings, (error) => {
         console.error("Takeout receipt printing failed", error);
         toast("Payment completed, but the receipt could not be printed. Check the printer and retry from transaction history.", "error");
@@ -447,7 +492,6 @@ export default function PosPage() {
       queryClient.invalidateQueries({ queryKey: ["inventory"] });
       queryClient.invalidateQueries({ queryKey: ["products"] });
       queryClient.invalidateQueries({ queryKey: ["pos", "transactions"] });
-      toast("Payment completed.");
     },
     onError: (error) => {
       console.error("Checkout failed", error);
@@ -486,7 +530,7 @@ export default function PosPage() {
         unlimitedSessionId = prepared.data.unlimited_session.id;
       }
       const response = await api.post<{
-        round: { id: string; round_number: number };
+        round: { id: string; round_number: number; pax_count: number | null };
         unlimited_session: PosUnlimitedSession;
       }>(`/api/pos/dining/unlimited-sessions/${unlimitedSessionId}/rounds`, {
         additionalGuests: input.additionalGuests
@@ -495,6 +539,7 @@ export default function PosPage() {
     },
     onSuccess: ({ round }) => {
       setPendingUnlimitedRoundId(round.id);
+      setPendingUnlimitedRoundMetadata(round);
       setDineOrderType("unlimited");
       selectCart("dine_in_ala_carte");
       setAdditionalGuestCount(0);
@@ -663,11 +708,29 @@ export default function PosPage() {
     },
     onSuccess: ({ transaction, shouldPrint }) => {
       if (shouldPrint) {
+        toast("Pickup order completed. Receipt sent to print.");
+        const orderSlipStarted = printDiningOrderSlip(transactionOrderSlip(transaction), false, {
+          cashierName: currentCashierName(),
+          orderType: "PICKUP",
+          customerName: transaction.customer_name,
+          paperSize: systemSettings.receipt_paper_size,
+          onError: (error) => {
+            console.error("Pickup order slip printing failed", error);
+            toast("Pickup order completed, but the order slip could not be printed.", "error");
+          },
+          onUnassignedStation: (itemCount) => toast(
+            `${itemCount} item${itemCount === 1 ? "" : "s"} ${itemCount === 1 ? "has" : "have"} no kitchen station. Set the station in Menu products.`,
+            "warning"
+          ),
+          onAfterPrint: (slipCount) => toast(
+            slipCount === 1 ? "Order slip printed" : `${slipCount} order slips printed`
+          )
+        });
+        if (!orderSlipStarted) toast("The pickup order slip is already being printed.", "error");
         printReceipt(transaction, systemSettings, (error) => {
           console.error("Pickup receipt printing failed", error);
           toast("Pickup order completed, but the receipt could not be printed. Use Print Receipt to retry.");
         });
-        toast("Pickup order completed. Receipt sent to print.");
       } else {
         toast("Pickup order completed. Use Print Receipt to print the receipt.");
       }
@@ -690,16 +753,19 @@ export default function PosPage() {
         | { type: "session"; sessionId: string }
         | { type: "table"; tableId: string }
         | { type: "reservation"; reservationId: string; tableIds: string[] };
+      orderType: "ala_carte" | "unlimited";
+      unlimitedRoundId: string | null;
+      paxCount?: number;
     }) => {
       const response = await api.post<{ order: CommittedDiningOrder; replayed: boolean }>(
         "/api/pos/dining/confirm-order",
         {
           selection: input.selection,
           idempotencyKey: draftKeys[cartKey],
-          orderType: hasUnlimitedItems ? "unlimited" : "ala_carte",
-          ...(hasUnlimitedItems ? { paxCount: headcount } : {}),
-          ...(hasUnlimitedItems && pendingUnlimitedRoundId
-            ? { unlimitedRoundId: pendingUnlimitedRoundId }
+          orderType: input.orderType,
+          ...(input.orderType === "unlimited" ? { paxCount: input.paxCount } : {}),
+          ...(input.unlimitedRoundId
+            ? { unlimitedRoundId: input.unlimitedRoundId }
             : {}),
           items: items.map((item) => {
             const itemOrderType = item.diningOrderType ?? "ala_carte";
@@ -714,10 +780,23 @@ export default function PosPage() {
       );
       return response.data;
     },
-    onSuccess: async ({ order }) => {
+    onSuccess: async ({ order }, input) => {
       localStorage.setItem(LAST_COMMITTED_ORDER_STORAGE_KEY, order.id);
       setLastCommittedOrderId(order.id);
       queryClient.setQueryData(["pos", "dining", "committed-order", order.id], order);
+      const committedRound = input.orderType === "unlimited"
+        ? (pendingUnlimitedRoundMetadata?.id === input.unlimitedRoundId
+            ? pendingUnlimitedRoundMetadata
+            : sessionRounds.find((round) => round.id === input.unlimitedRoundId)
+              ?? sessionRounds.filter((round) => round.unlimitedSessionId === activeUnlimitedSession?.id).slice(-1)[0]
+              ?? { round_number: 1, pax_count: input.paxCount ?? null })
+        : undefined;
+      saveOrderSlipPrintMetadata(order.id, {
+        roundNumber: committedRound?.round_number,
+        guestsAdded: committedRound?.round_number && committedRound.round_number > 1
+          ? committedRound.pax_count
+          : undefined
+      });
       clearCartFor(cartKey);
       rotateDraftKey(cartKey);
       setSelectedDiningSessionId(order.dining_session_id);
@@ -727,6 +806,7 @@ export default function PosPage() {
         bill_printed_senior_pwd_count: null
       });
       setPendingUnlimitedRoundId(null);
+      setPendingUnlimitedRoundMetadata(null);
       setSelectedReservation(null);
       const returnToExistingTableBoard = customerType === "existing_table"
         && !activeUnlimitedSession
@@ -760,14 +840,20 @@ export default function PosPage() {
       try {
         const printStarted = printDiningOrderSlip(order, false, {
           cashierName: currentCashierName(),
-          orderType: hasUnlimitedItems ? "UNLIMITED" : "A LA CARTE",
+          orderType: input.orderType === "unlimited" ? "UNLIMITED" : "A LA CARTE",
           tableTotal,
           paperSize: systemSettings.receipt_paper_size,
           onError: (error) => {
             console.error("Dine-in order printing failed", error);
             toast(`Order ${shortRef(order.order_number)} was saved, but printing failed. Please retry the print.`, "error");
           },
-          onAfterPrint: () => toast("Order slip printed")
+          onUnassignedStation: (itemCount) => toast(
+            `${itemCount} item${itemCount === 1 ? "" : "s"} ${itemCount === 1 ? "has" : "have"} no kitchen station. Set the station in Menu products.`,
+            "warning"
+          ),
+          onAfterPrint: (slipCount) => toast(
+            slipCount === 1 ? "Order slip printed" : `${slipCount} order slips printed`
+          )
         });
         if (!printStarted) toast("This order is already being printed.", "error");
       } catch (error) {
@@ -977,6 +1063,10 @@ export default function PosPage() {
         cashierName: currentCashierName(),
         tableTotal,
         paperSize: systemSettings.receipt_paper_size,
+        onUnassignedStation: (itemCount) => toast(
+          `${itemCount} item${itemCount === 1 ? "" : "s"} ${itemCount === 1 ? "has" : "have"} no kitchen station. Set the station in Menu products.`,
+          "warning"
+        ),
         onError: (error) => {
           console.error("Dine-in order reprinting failed", error);
           toast("The order is saved, but printing failed.");
@@ -1221,7 +1311,12 @@ export default function PosPage() {
           : selectedDiningSessionId
             ? { type: "session" as const, sessionId: selectedDiningSessionId }
             : { type: "table" as const, tableId: selectedTable!.id };
-        dineInConfirmationMutation.mutate({ selection });
+        dineInConfirmationMutation.mutate({
+          selection,
+          orderType: hasUnlimitedItems ? "unlimited" : "ala_carte",
+          unlimitedRoundId: hasUnlimitedItems ? pendingUnlimitedRoundId : null,
+          ...(hasUnlimitedItems ? { paxCount: headcount } : {})
+        });
       }
       return;
     }

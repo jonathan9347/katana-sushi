@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { AlertCircle, Check, KeyRound, X } from "lucide-react";
+import { AlertCircle, AlertTriangle, Check, KeyRound, X } from "lucide-react";
 import type { ToastKind } from "../../hooks/useToast";
 import "./ToastViewport.css";
 
@@ -37,9 +37,11 @@ export function ToastViewport() {
   if (!toast) return null;
   const Icon = toast.kind === "error"
     ? AlertCircle
-    : /password|reset/i.test(toast.message)
-      ? KeyRound
-      : Check;
+    : toast.kind === "warning"
+      ? AlertTriangle
+      : /password|reset/i.test(toast.message)
+        ? KeyRound
+        : Check;
   const dismiss = () => {
     if (timer.current !== null) window.clearTimeout(timer.current);
     timer.current = null;
@@ -49,9 +51,9 @@ export function ToastViewport() {
   return (
     <div
       key={toast.id}
-      className={`ui-toast${toast.kind === "error" ? " is-error" : ""}`}
-      role={toast.kind === "error" ? "alert" : "status"}
-      aria-live={toast.kind === "error" ? "assertive" : "polite"}
+      className={`ui-toast${toast.kind === "error" ? " is-error" : toast.kind === "warning" ? " is-warning" : ""}`}
+      role={toast.kind === "error" || toast.kind === "warning" ? "alert" : "status"}
+      aria-live={toast.kind === "error" || toast.kind === "warning" ? "assertive" : "polite"}
     >
       <Icon aria-hidden="true" size={18} />
       <span>{toast.message}</span>

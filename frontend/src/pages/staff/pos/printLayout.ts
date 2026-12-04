@@ -105,6 +105,8 @@ function stylesheet(profile: PrintProfile) {
     .item-name { min-width: 0; overflow-wrap: anywhere; }
     .item-note { display: block; padding-left: 2mm; overflow-wrap: anywhere; font-size: 9px; }
     .item-amount { white-space: nowrap; text-align: right; font-weight: 700; }
+    .kitchen-station-title { margin: 2mm 0; text-align: center; font-size: 19px; line-height: 1.2; font-weight: 900; letter-spacing: .04em; }
+    .slip-pair { margin: 1mm 0; text-align: center; font-size: 12px; font-weight: 700; }
     .divider { height: 0; margin: 2mm 0; border-top: 1px dashed #000; }
     .heavy-divider { height: 0; margin: 2mm 0; border-top: 4px double #000; }
     .total-block { margin: 2mm 0; text-align: center; }
@@ -120,13 +122,18 @@ function stylesheet(profile: PrintProfile) {
     @media print {
       html, body { margin: 0 !important; padding: 0 !important; }
       .receipt { break-inside: avoid; page-break-inside: avoid; }
+      .receipt-page { break-after: page; page-break-after: always; }
+      .receipt-page:last-child { break-after: auto; page-break-after: auto; }
       .inverse-block { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
     }
   `;
 }
 
-function buildDocument(title: string, content: string, profile: PrintProfile) {
+function buildDocument(title: string, content: string, profile: PrintProfile, pages?: string[]) {
   const blockClass = profile.inverseBlocks ? "" : "plain-inverse";
+  const receiptContent = pages
+    ? pages.map((page) => `<main class="receipt receipt-page">${page}</main>`).join("")
+    : `<main class="receipt">${content}</main>`;
   return `<!doctype html>
     <html class="${blockClass}">
       <head>
@@ -135,7 +142,7 @@ function buildDocument(title: string, content: string, profile: PrintProfile) {
         <title>${escapeHtml(title)}</title>
         <style>${stylesheet(profile)}</style>
       </head>
-      <body><main class="receipt">${content}</main></body>
+      <body>${receiptContent}</body>
     </html>`;
 }
 
@@ -169,6 +176,7 @@ export function printReceiptDocument(options: {
   key: string;
   title: string;
   content: string;
+  pages?: string[];
   paperSize?: string;
   onAfterPrint?: () => void;
   onError?: (error: unknown) => void;
@@ -203,22 +211,24 @@ export function printReceiptDocument(options: {
   }
 
   frameDocument.open();
-  frameDocument.write(buildDocument(options.title, options.content, profile));
+  frameDocument.write(buildDocument(options.title, options.content, profile, options.pages));
   frameDocument.close();
 
   let cleaned = false;
   let fallbackTimer = 0;
-  const cleanup = () => {
+  let handleAfterPrint: (() => void) | null = null;
+  const cleanup = (printed = false) => {
     if (cleaned) return;
     cleaned = true;
     if (fallbackTimer) window.clearTimeout(fallbackTimer);
-    frameWindow.removeEventListener("afterprint", cleanup);
+    if (handleAfterPrint) frameWindow.removeEventListener("afterprint", handleAfterPrint);
     frame.remove();
     activePrints.delete(options.key);
-    options.onAfterPrint?.();
+    if (printed) options.onAfterPrint?.();
   };
-  frameWindow.addEventListener("afterprint", cleanup, { once: true });
-  fallbackTimer = window.setTimeout(cleanup, 60000);
+  handleAfterPrint = () => cleanup(true);
+  frameWindow.addEventListener("afterprint", handleAfterPrint, { once: true });
+  fallbackTimer = window.setTimeout(() => cleanup(), 60000);
 
   void (async () => {
     await frameDocument.fonts.ready;
@@ -228,7 +238,12 @@ export function printReceiptDocument(options: {
       if (!ready[index]) showLogoFallback(image);
     });
 
-    const contentHeightPx = frameDocument.documentElement.scrollHeight;
+    const pageHeights = options.pages
+      ? Array.from(frameDocument.querySelectorAll<HTMLElement>(".receipt-page"), (page) => page.scrollHeight)
+      : [];
+    const contentHeightPx = pageHeights.length > 0
+      ? Math.max(...pageHeights)
+      : frameDocument.documentElement.scrollHeight;
     const heightMm = Math.max(
       profile.minHeightMm,
       Math.ceil(contentHeightPx / 96 * 25.4 + profile.feedMm)

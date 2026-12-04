@@ -7,8 +7,9 @@ import { usePosCart, type PosCartKey } from "./store";
 import { api } from "../../../lib/api";
 import { useToast } from "../../../hooks/useToast";
 import { formatDateTime, humanizeEnum, shortRef } from "../../../lib/display";
+import type { KitchenStation } from "../../../lib/kitchenStation";
 import { getPrintProfile } from "../../../print/printConfig";
-import { renderOrderSlip, renderPaidReceipt } from "../../../print/receiptTemplates";
+import { renderOrderSlipPages, renderPaidReceipt } from "../../../print/receiptTemplates";
 import { printReceiptDocument } from "./printLayout";
 import { blurPosInputOnEnter } from "./posInputKeyboard";
 
@@ -39,6 +40,7 @@ export type CommittedDiningOrder = {
   order_number: string;
   table_number_snapshot: number | null;
   created_at: string;
+  customer_name?: string | null;
   items: Array<{
     id: string;
     name_snapshot: string;
@@ -46,8 +48,33 @@ export type CommittedDiningOrder = {
     unit_price: number | string;
     total_price: number | string;
     notes?: string | null;
+    kitchen_station?: KitchenStation | null;
+    selling_product?: { kitchen_station?: KitchenStation | null } | null;
   }>;
 };
+
+const ORDER_PRINT_METADATA_STORAGE_KEY = "katana_last_order_print_metadata";
+
+export function saveOrderSlipPrintMetadata(
+  orderId: string,
+  metadata: { roundNumber?: number | null; guestsAdded?: number | null } = {}
+) {
+  localStorage.setItem(
+    ORDER_PRINT_METADATA_STORAGE_KEY,
+    `${orderId}|${metadata.roundNumber ?? ""}|${metadata.guestsAdded ?? ""}`
+  );
+}
+
+function getOrderSlipPrintMetadata(orderId: string) {
+  const [storedOrderId, roundValue, guestsValue] = (localStorage.getItem(ORDER_PRINT_METADATA_STORAGE_KEY) ?? "").split("|");
+  if (storedOrderId !== orderId) return {};
+  const roundNumber = Number(roundValue);
+  const guestsAdded = Number(guestsValue);
+  return {
+    ...(Number.isInteger(roundNumber) && roundNumber > 0 ? { roundNumber } : {}),
+    ...(Number.isInteger(guestsAdded) && guestsAdded > 0 ? { guestsAdded } : {})
+  };
+}
 
 function currentCashierName() {
   try {
@@ -80,6 +107,7 @@ type UnlimitedSession = {
   ends_at: string;
   first_round_at: string | null;
   extensions: Array<{ minutes: number; created_at: string }>;
+  rounds?: Array<{ round_number: number; pax_count: number | null }>;
 };
 
 type UnlimitedSettings = {
@@ -277,24 +305,37 @@ export function printDiningOrderSlip(
     tableTotal?: number | null;
     paperSize?: string;
     orderType?: string;
+    customerName?: string | null;
+    roundNumber?: number | null;
+    guestsAdded?: number | null;
     onError?: (error: unknown) => void;
-    onAfterPrint?: () => void;
+    onUnassignedStation?: (itemCount: number) => void;
+    onAfterPrint?: (slipCount: number) => void;
   } = {}
 ) {
   const profile = getPrintProfile(options.paperSize);
+  const storedMetadata = getOrderSlipPrintMetadata(order.id);
+  const slips = renderOrderSlipPages(order, {
+    cashierName: options.cashierName,
+    tableTotal: options.tableTotal,
+    orderType: options.orderType,
+    customerName: options.customerName,
+    roundNumber: options.roundNumber ?? storedMetadata.roundNumber,
+    guestsAdded: options.guestsAdded ?? storedMetadata.guestsAdded,
+    isReprint,
+    profile
+  });
+  if (slips.unassignedItemCount > 0) {
+    options.onUnassignedStation?.(slips.unassignedItemCount);
+  }
   return printReceiptDocument({
     key: `order:${order.id}`,
     title: `Order ${order.order_number}`,
-    content: renderOrderSlip(order, {
-      cashierName: options.cashierName,
-      tableTotal: options.tableTotal,
-      orderType: options.orderType,
-      isReprint,
-      profile
-    }),
+    content: "",
+    pages: slips.pages,
     paperSize: options.paperSize,
     onError: options.onError,
-    onAfterPrint: options.onAfterPrint
+    onAfterPrint: () => options.onAfterPrint?.(slips.pages.length)
   });
 }
 
@@ -693,6 +734,13 @@ export default function DiningService({
       const cartType = input.review.orderType;
       sessionStorage.setItem(LAST_COMMITTED_ORDER_STORAGE_KEY, result.order.id);
       setLastCommittedOrderId(result.order.id);
+      const currentRound = cartType === "unlimited" ? activeUnlimited?.rounds?.slice(-1)[0] : undefined;
+      saveOrderSlipPrintMetadata(result.order.id, {
+        roundNumber: currentRound?.round_number,
+        guestsAdded: currentRound?.round_number && currentRound.round_number > 1
+          ? currentRound.pax_count
+          : undefined
+      });
       if (cartType === "ala_carte") {
         clearCartFor("dine_in_ala_carte");
       } else {
@@ -710,7 +758,13 @@ export default function DiningService({
           setPrintError("The order was saved, but printing failed. Use Reprint to try again.");
           toast("The order was saved, but printing failed. Use Reprint to try again.", "error");
         },
-        onAfterPrint: () => toast("Order slip printed")
+        onUnassignedStation: (itemCount) => toast(
+          `${itemCount} item${itemCount === 1 ? "" : "s"} ${itemCount === 1 ? "has" : "have"} no kitchen station. Set the station in Menu products.`,
+          "warning"
+        ),
+        onAfterPrint: (slipCount) => toast(
+          slipCount === 1 ? "Order slip printed" : `${slipCount} order slips printed`
+        )
       });
       if (!printed) {
         setPrintError("This order is already being printed. Use Reprint after it finishes.");
@@ -902,6 +956,10 @@ export default function DiningService({
     if (!lastCommittedOrder) return;
     const printed = printDiningOrderSlip(lastCommittedOrder, true, {
       cashierName: currentCashierName(),
+      onUnassignedStation: (itemCount) => toast(
+        `${itemCount} item${itemCount === 1 ? "" : "s"} ${itemCount === 1 ? "has" : "have"} no kitchen station. Set the station in Menu products.`,
+        "warning"
+      ),
       onError: (error) => {
         console.error("Dine-in order reprinting failed", error);
         setPrintError("The order is still saved, but reprinting failed. Try Reprint again.");

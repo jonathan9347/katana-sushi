@@ -8760,7 +8760,10 @@ app.post("/api/pos/pickup-orders/:orderNumber/complete", async (req, res, next) 
         where: { order_number: orderNumber },
         include: {
           ingredient_locks: { where: { is_released: false } },
-          items: { orderBy: { created_at: "asc" } }
+          items: {
+            orderBy: { created_at: "asc" },
+            include: { selling_product: { select: { kitchen_station: true } } }
+          }
         }
       });
       if (!current) {
@@ -8960,7 +8963,10 @@ app.post("/api/pos/pickup-orders/:orderNumber/complete", async (req, res, next) 
             quantity: item.quantity,
             unit_price: Number(item.unit_price),
             total_price: Number(item.total_price),
-            selling_product: { name: item.name_snapshot }
+            selling_product: {
+              name: item.name_snapshot,
+              kitchen_station: item.selling_product?.kitchen_station ?? null
+            }
           }))
         }
       };

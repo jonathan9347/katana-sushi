@@ -1,4 +1,4 @@
-export type ToastKind = "success" | "error";
+export type ToastKind = "success" | "error" | "warning";
 
 type ToastMessage = {
   message: string;

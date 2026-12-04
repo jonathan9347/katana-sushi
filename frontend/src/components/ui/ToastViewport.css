@@ -50,6 +50,14 @@
   color: #ffb4ad;
 }
 
+.ui-toast.is-warning {
+  background: #78350f;
+}
+
+.ui-toast.is-warning > svg {
+  color: #fcd34d;
+}
+
 @keyframes ui-toast-in {
   from { opacity: 0; transform: translateY(8px); }
   to { opacity: 1; transform: translateY(0); }

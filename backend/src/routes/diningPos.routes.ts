@@ -494,7 +494,14 @@ async function commitDineInOrder(
 
   const racedOrder = await tx.diningOrder.findUnique({
     where: { idempotency_key: body.idempotencyKey },
-    include: { items: { include: { guest: true } } }
+    include: {
+      items: {
+        include: {
+          guest: true,
+          selling_product: { select: { kitchen_station: true } }
+        }
+      }
+    }
   });
   if (racedOrder) {
     if (!isSameOrderRequest(racedOrder, body, sessionId)) {
@@ -590,7 +597,12 @@ async function commitDineInOrder(
       }
     },
     include: {
-      items: { include: { guest: true } },
+      items: {
+        include: {
+          guest: true,
+          selling_product: { select: { kitchen_station: true } }
+        }
+      },
       dining_session: { include: { table: true } },
       ingredient_locks: true
     }
@@ -1672,7 +1684,8 @@ router.get(
             name_snapshot: true,
             quantity: true,
             unit_price: true,
-            total_price: true
+            total_price: true,
+            selling_product: { select: { kitchen_station: true } }
           },
           orderBy: { id: "asc" }
         }
@@ -1701,7 +1714,14 @@ router.post(
     const creatorId = actorId(req);
     const existing = await prisma.diningOrder.findUnique({
       where: { idempotency_key: body.idempotencyKey },
-      include: { items: { include: { guest: true } } }
+      include: {
+        items: {
+          include: {
+            guest: true,
+            selling_product: { select: { kitchen_station: true } }
+          }
+        }
+      }
     });
     if (existing) {
       if (!isSameOrderRequest(existing, body, sessionId)) {
@@ -1721,7 +1741,14 @@ router.post(
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
         const raced = await prisma.diningOrder.findUnique({
           where: { idempotency_key: body.idempotencyKey },
-          include: { items: { include: { guest: true } } }
+          include: {
+            items: {
+              include: {
+                guest: true,
+                selling_product: { select: { kitchen_station: true } }
+              }
+            }
+          }
         });
         if (raced && isSameOrderRequest(raced, body, sessionId)) {
           return res.json({ order: raced, replayed: true });
@@ -1754,7 +1781,12 @@ router.post(
       const existing = await client.diningOrder.findUnique({
         where: { idempotency_key: body.idempotencyKey },
         include: {
-          items: { include: { guest: true } },
+          items: {
+            include: {
+              guest: true,
+              selling_product: { select: { kitchen_station: true } }
+            }
+          },
           dining_session: { select: { id: true, table_id: true } }
         }
       });
