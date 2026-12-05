@@ -104,6 +104,47 @@ type TouchPointerSession = {
   started: boolean;
 };
 
+const POS_CATEGORY_ORDER = [
+  "Classic Roll",
+  "Gyozai",
+  "Special Roll",
+  "Fried Roll",
+  "Futo Maki",
+  "Hoso Maki",
+  "Beverage"
+] as const;
+
+function normalizeCategoryName(category: string) {
+  return category.trim().replace(/\s+/g, " ").toLowerCase();
+}
+
+function cleanCategoryName(category: string) {
+  return category.trim().replace(/\s+/g, " ");
+}
+
+const posCategoryPriority = new Map(
+  POS_CATEGORY_ORDER.map((category, index) => [normalizeCategoryName(category), index])
+);
+const posCategoryLabels = new Map(
+  POS_CATEGORY_ORDER.map((category) => [normalizeCategoryName(category), category])
+);
+const beverageCategoryKey = normalizeCategoryName("Beverage");
+
+function comparePosCategories(left: string, right: string) {
+  const leftKey = normalizeCategoryName(left);
+  const rightKey = normalizeCategoryName(right);
+  const leftIsBeverage = leftKey === beverageCategoryKey;
+  const rightIsBeverage = rightKey === beverageCategoryKey;
+  if (leftIsBeverage !== rightIsBeverage) return leftIsBeverage ? 1 : -1;
+
+  const leftPriority = posCategoryPriority.get(leftKey);
+  const rightPriority = posCategoryPriority.get(rightKey);
+  if (leftPriority !== undefined || rightPriority !== undefined) {
+    return (leftPriority ?? Number.POSITIVE_INFINITY) - (rightPriority ?? Number.POSITIVE_INFINITY);
+  }
+  return leftKey.localeCompare(rightKey, undefined, { sensitivity: "base" });
+}
+
 function money(value: number) {
   return `PHP ${value.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
@@ -200,6 +241,7 @@ export default function PosOrderBuilder({
   const suppressCardClickRef = useRef(false);
   const addProductRef = useRef<(product: PosProduct, diningOrderType?: CartItem["diningOrderType"]) => void>(() => {});
   const normalizedSearch = menuSearch.trim().toLocaleLowerCase();
+  const selectedCategoryKey = normalizeCategoryName(selectedCategory);
   const menuProducts = useMemo(
     () => cartKey !== "takeout" && orderType === "unlimited" && !showAllUnlimitedMenuItems
       ? products.filter((product) => {
@@ -211,18 +253,27 @@ export default function PosOrderBuilder({
     [cartKey, orderType, products, showAllUnlimitedMenuItems]
   );
   const categories = useMemo(() => {
-    const counts = new Map<string, number>();
+    const counts = new Map<string, { name: string; count: number }>();
     menuProducts.filter((product) => canAddToCart(product, cartKey)).forEach((product) => {
-      counts.set(product.category, (counts.get(product.category) ?? 0) + 1);
+      const key = normalizeCategoryName(product.category);
+      const existing = counts.get(key);
+      if (existing) {
+        existing.count += 1;
+      } else {
+        counts.set(key, {
+          name: posCategoryLabels.get(key) ?? cleanCategoryName(product.category),
+          count: 1
+        });
+      }
     });
-    return [{ name: "All", count: [...counts.values()].reduce((total, count) => total + count, 0) },
-      ...[...counts]
-        .map(([name, count]) => ({ name, count }))
-        .sort((left, right) => left.name.localeCompare(right.name, undefined, { sensitivity: "base" }))];
+    return [
+      { name: "All", count: [...counts.values()].reduce((total, category) => total + category.count, 0) },
+      ...[...counts.values()].sort((left, right) => comparePosCategories(left.name, right.name))
+    ];
   }, [cartKey, menuProducts]);
   const visibleProducts = menuProducts.filter((product) =>
     canAddToCart(product, cartKey)
-    && (selectedCategory === "All" || product.category === selectedCategory)
+    && (selectedCategoryKey === "all" || normalizeCategoryName(product.category) === selectedCategoryKey)
     && (!normalizedSearch
       || product.name.toLocaleLowerCase().includes(normalizedSearch)
       || product.category.toLocaleLowerCase().includes(normalizedSearch))
@@ -609,8 +660,8 @@ export default function PosOrderBuilder({
                 <button
                   type="button"
                   key={name}
-                  className={`pos-category-chip${selectedCategory === name ? " is-active" : ""}`}
-                  aria-pressed={selectedCategory === name}
+                  className={`pos-category-chip${selectedCategoryKey === normalizeCategoryName(name) ? " is-active" : ""}`}
+                  aria-pressed={selectedCategoryKey === normalizeCategoryName(name)}
                   onClick={(event) => {
                     setSelectedCategory(name);
                     scrollMenuGridBelowHeader(event.currentTarget);

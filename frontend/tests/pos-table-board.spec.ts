@@ -96,7 +96,8 @@ async function openPosWithTableMocks(
     }>;
   }> = [],
   manyCategorySevenItems = false,
-  soldOutFirstProduct = false
+  soldOutFirstProduct = false,
+  productCategories: string[] = []
 ) {
   const mockedTables = tables.map((table) => {
     const rootId = table.linked_to_table_id ?? table.id;
@@ -141,11 +142,11 @@ async function openPosWithTableMocks(
       await route.fulfill({ json: { products: Array.from({ length: productCount }, (_, index) => ({
         id: `product-${index + 1}`,
         name: index === 0 ? "California Roll" : `POS Product ${index + 1}`,
-        category: productCount === 1
+        category: productCategories[index] ?? (productCount === 1
           ? "Sushi"
           : manyCategorySevenItems && index < 20
             ? "Category 07"
-            : `Category ${String(Math.floor(index / 2) + 1).padStart(2, "0")}`,
+            : `Category ${String(Math.floor(index / 2) + 1).padStart(2, "0")}`),
         price: 100,
         is_available: true,
         available_stock: soldOutFirstProduct && index === 0 ? 0 : 10,
@@ -298,6 +299,64 @@ async function openPosWithTableMocks(
   });
   await page.goto("/staff/pos");
 }
+
+test("POS category tabs follow the custom order and normalize category names", async ({ page }) => {
+  const productCategories = [
+    "  bEvErAgE  ",
+    "Baked   Sushi",
+    "Nigiri",
+    "Hoso Maki",
+    "  GYOZAI  ",
+    "Futo   Maki",
+    "Classic Roll",
+    "Fried Roll",
+    "Special Roll",
+    "Sashimi",
+    "Gyozai",
+    "New salad",
+    "Beverage"
+  ];
+  await openPosWithTableMocks(
+    page,
+    "cashier",
+    undefined,
+    undefined,
+    undefined,
+    false,
+    undefined,
+    undefined,
+    productCategories.length,
+    [],
+    false,
+    false,
+    productCategories
+  );
+  await page.getByRole("button", { name: "Dine-in walk-in", exact: true }).click();
+
+  const categoryTabs = page.getByRole("group", { name: "Filter menu by category" }).getByRole("button");
+  const tabNames = await categoryTabs.evaluateAll((buttons) =>
+    buttons.map((button) => button.childNodes[0]?.textContent?.trim() ?? "")
+  );
+  expect(tabNames).toEqual([
+    "All",
+    "Classic Roll",
+    "Gyozai",
+    "Special Roll",
+    "Fried Roll",
+    "Futo Maki",
+    "Hoso Maki",
+    "Baked Sushi",
+    "New salad",
+    "Nigiri",
+    "Sashimi",
+    "Beverage"
+  ]);
+  await expect(categoryTabs.nth(2).locator("span")).toHaveText("2");
+  await expect(categoryTabs.last().locator("span")).toHaveText("2");
+
+  await categoryTabs.nth(2).click();
+  await expect(page.locator(".pos-menu-item")).toHaveCount(2);
+});
 
 test("compact cart header and scrolling item list fit laptop and tablet viewports", async ({ page }) => {
   await page.setViewportSize({ width: 1366, height: 768 });
