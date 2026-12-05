@@ -134,7 +134,7 @@ test("embedded receipt logo decodes in the browser", async ({ page }) => {
   expect(width).toBe(384);
 });
 
-test("printer test slip uses the device's 48 mm large dark profile", async ({ page }) => {
+test("printer test slip uses the centered 48 mm profile and word-safe item layout", async ({ page }) => {
   await setUp(page);
   await page.route("**/api/**", async (route) => {
     const url = new URL(route.request().url());
@@ -157,35 +157,65 @@ test("printer test slip uses the device's 48 mm large dark profile", async ({ pa
   const printContent = await content.locator(".receipt").innerText();
   expect(printContent).toContain("PRINTER TEST SLIP");
   expect(printContent).toContain("PAPER WIDTH\n48 mm");
-  expect(printContent).toContain("PRINTABLE WIDTH\n44 mm");
-  expect(printContent).toContain("TEXT SIZE\nlarge");
-  expect(printContent).toContain("DARKNESS\ndark");
-  expect(printContent).toContain("California Roll");
+  expect(printContent).toContain("PRINTABLE WIDTH\n48 mm");
+  expect(printContent).toContain("CONTENT WIDTH\n44 mm");
+  expect(printContent).toContain("TEXT SIZE\nSlightly larger (12 px)");
+  expect(printContent).not.toContain("DARKNESS");
+  expect(printContent).toContain("Mango Roll");
   expect(printContent).toContain("Iced Tea");
 
   const printStyle = (await content.locator("style").allTextContents()).join("\n");
   expect(printStyle).toMatch(/@page\s*\{\s*size:\s*48mm auto; margin: 0;\s*\}/);
-  const layout = await content.locator(".receipt").evaluate((element) => ({
-    width: element.getBoundingClientRect().width,
-    fontSize: Number.parseFloat(getComputedStyle(element.parentElement ?? element).fontSize),
-    color: getComputedStyle(element.querySelector(".receipt-title") ?? element).color
-  }));
+  expect(printStyle).not.toContain("-webkit-text-stroke");
+  const layout = await content.locator(".receipt").evaluate((element) => {
+    const receiptStyle = getComputedStyle(element);
+    const body = element.ownerDocument.body;
+    const itemName = element.querySelector<HTMLElement>(".item-name");
+    const labelValue = element.querySelector<HTMLElement>(".label-value");
+    const divider = element.querySelector<HTMLElement>(".divider");
+    return {
+      width: element.getBoundingClientRect().width,
+      paddingLeft: Number.parseFloat(receiptStyle.paddingLeft),
+      paddingRight: Number.parseFloat(receiptStyle.paddingRight),
+      fontSize: Number.parseFloat(getComputedStyle(body).fontSize),
+      titleFontSize: Number.parseFloat(getComputedStyle(element.querySelector(".receipt-title")!).fontSize),
+      color: getComputedStyle(element.querySelector(".receipt-title") ?? element).color,
+      itemWrap: itemName ? getComputedStyle(itemName).overflowWrap : "",
+      itemWordBreak: itemName ? getComputedStyle(itemName).wordBreak : "",
+      labelBorder: labelValue ? getComputedStyle(labelValue).borderWidth : "",
+      dividerStyle: divider ? getComputedStyle(divider).borderTopStyle : ""
+    };
+  });
   expect(layout.width).toBeCloseTo((48 * 96) / 25.4, 1);
-  expect(layout.fontSize).toBe(14);
+  expect(layout.paddingLeft).toBeCloseTo((2 * 96) / 25.4, 1);
+  expect(layout.paddingRight).toBeCloseTo(layout.paddingLeft, 1);
+  expect(layout.fontSize).toBe(12);
+  expect(layout.titleFontSize).toBeCloseTo(19.8, 1);
   expect(layout.color).toBe("rgb(0, 0, 0)");
+  expect(layout.itemWrap).toBe("normal");
+  expect(layout.itemWordBreak).toBe("normal");
+  expect(layout.labelBorder).toBe("0px");
+  expect(layout.dividerStyle).toBe("dashed");
   await finishReceiptPrint(page);
 });
 
 test("printing settings are stored on this device and update the live preview", async ({ page }) => {
   await page.addInitScript(() => {
-    localStorage.setItem("katana_token", "playwright-token");
-    localStorage.setItem("katana_role", "admin");
-    localStorage.setItem("katana_user", JSON.stringify({
-      id: "admin-1",
-      email: "admin@example.test",
-      name: "Test Admin",
-      role: "admin"
-    }));
+    if (window.top === window) {
+      localStorage.setItem("katana_token", "playwright-token");
+      localStorage.setItem("katana_role", "admin");
+      localStorage.setItem("katana_user", JSON.stringify({
+        id: "admin-1",
+        email: "admin@example.test",
+        name: "Test Admin",
+        role: "admin"
+      }));
+      localStorage.setItem("katana.pos.print-settings.v1", JSON.stringify({
+        paperWidthMm: 58,
+        textSize: "large",
+        darkness: "dark"
+      }));
+    }
     window.print = () => {
       window.parent.document.body.setAttribute("data-print-requested", "true");
       window.parent.document.body.setAttribute("data-print-count", "1");
@@ -199,18 +229,32 @@ test("printing settings are stored on this device and update the live preview", 
   await page.getByRole("tab", { name: "Printing" }).click();
   await expect(page.getByRole("heading", { name: "Printing", exact: true })).toBeVisible();
   await expect(page.getByTitle("Printer test slip live preview")).toBeVisible();
-  await page.getByLabel("Paper width").selectOption("58");
-  await page.getByLabel("Text size").selectOption("extra-large");
-  await page.getByLabel("Print darkness").selectOption("extra-dark");
+  await expect(page.getByLabel("Paper width")).toHaveCount(0);
+  await expect(page.getByLabel("Print darkness")).toHaveCount(0);
+  await expect(page.getByLabel("Text size")).toHaveValue("slightly-larger");
+  await page.getByLabel("Text size").selectOption("larger");
 
   await expect.poll(() => page.evaluate(() => JSON.parse(
     localStorage.getItem("katana.pos.print-settings.v1") ?? "{}"
-  ))).toEqual({ paperWidthMm: 58, textSize: "extra-large", darkness: "extra-dark" });
+  ))).toEqual({ textSize: "larger" });
   const preview = page.frameLocator('iframe[title="Printer test slip live preview"]');
-  await expect(preview.locator(".receipt")).toContainText("PAPER WIDTH");
-  await expect(preview.locator(".receipt")).toContainText("58 mm");
-  await expect(preview.locator("body")).toHaveCSS("font-size", "16px");
-  await expect(preview.locator("body")).toHaveCSS("-webkit-text-stroke-width", "0.15px");
+  await expect(preview.locator(".receipt")).toContainText("CONTENT WIDTH");
+  await expect(preview.locator(".receipt")).toContainText("44 mm");
+  await expect(preview.locator("body")).toHaveCSS("font-size", "13px");
+  await expect(preview.locator("body")).not.toHaveCSS("-webkit-text-stroke-width", "0.15px");
+  const previewAlignment = await preview.locator(".receipt").evaluate((element) => {
+    const bodyRect = element.ownerDocument.body.getBoundingClientRect();
+    const receiptRect = element.getBoundingClientRect();
+    const bodyStyle = getComputedStyle(element.ownerDocument.body);
+    return {
+      left: receiptRect.left - bodyRect.left - Number.parseFloat(bodyStyle.paddingLeft),
+      right: bodyRect.right - Number.parseFloat(bodyStyle.paddingRight) - receiptRect.right,
+      paddingLeft: Number.parseFloat(getComputedStyle(element).paddingLeft),
+      paddingRight: Number.parseFloat(getComputedStyle(element).paddingRight)
+    };
+  });
+  expect(previewAlignment.left).toBeCloseTo(previewAlignment.right, 1);
+  expect(previewAlignment.paddingLeft).toBeCloseTo(previewAlignment.paddingRight, 1);
 
   await page.getByRole("button", { name: "Print test slip" }).click();
   await expect(page.locator("body")).toHaveAttribute("data-print-requested", "true");

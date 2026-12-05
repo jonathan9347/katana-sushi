@@ -1,78 +1,56 @@
 export const PRINT_SETTINGS_STORAGE_KEY = "katana.pos.print-settings.v1";
 export const PAPER_WIDTH_MM = 48;
-export const PRINTABLE_WIDTH_MM = 44;
+export const PRINTABLE_WIDTH_MM = 48;
+export const CONTENT_WIDTH_MM = 44;
 export const SIDE_PADDING_MM = 2;
-export const TOP_PADDING_MM = 1.5;
-export const FEED_MM = 4;
-export const LOGO_WIDTH_PX = 320;
-export const DEFAULT_RECEIPT_PAPER_SIZE = "48mm";
+export const TOP_PADDING_MM = 6;
+export const FEED_MM = 25;
+export const MIN_HEIGHT_MM = 120;
+export const LOGO_WIDTH_PX = 384;
+export const INVERSE_BLOCKS = true;
 export const USE_DRAWN_LOGO = false;
+export const DEFAULT_RECEIPT_PAPER_SIZE = "48mm";
 
-export type PaperWidthMm = 48 | 58 | 80;
-export type PrintTextSize = "normal" | "large" | "extra-large";
-export type PrintDarkness = "normal" | "dark" | "extra-dark";
+export type PrintTextSize = "normal" | "slightly-larger" | "larger";
 
 export type PrintSettings = {
-  paperWidthMm: PaperWidthMm;
   textSize: PrintTextSize;
-  darkness: PrintDarkness;
 };
 
 export const DEFAULT_PRINT_SETTINGS: PrintSettings = {
-  paperWidthMm: 48,
-  textSize: "large",
-  darkness: "dark"
+  textSize: "slightly-larger"
 };
 
 export type PrintProfile = {
   paperWidthMm: number;
   printableWidthMm: number;
+  contentWidthMm: number;
   sidePaddingMm: number;
   topPaddingMm: number;
   feedMm: number;
+  minHeightMm: number;
   logoWidthPx: number;
+  inverseBlocks: boolean;
   baseFontSizePx: number;
-  fontWeight: 600 | 700;
-  textStrokePx: number;
+  fontScale: number;
   textSize: PrintTextSize;
-  darkness: PrintDarkness;
 };
 
-const printWidths: Record<PaperWidthMm, Pick<PrintProfile, "paperWidthMm" | "printableWidthMm" | "sidePaddingMm" | "topPaddingMm" | "feedMm" | "logoWidthPx">> = {
-  48: {
-    paperWidthMm: 48,
-    printableWidthMm: 44,
-    sidePaddingMm: 2,
-    topPaddingMm: 1.5,
-    feedMm: 4,
-    logoWidthPx: 320
-  },
-  58: {
-    paperWidthMm: 58,
-    printableWidthMm: 54,
-    sidePaddingMm: 2,
-    topPaddingMm: 2,
-    feedMm: 4,
-    logoWidthPx: 384
-  },
-  80: {
-    paperWidthMm: 80,
-    printableWidthMm: 76,
-    sidePaddingMm: 2,
-    topPaddingMm: 2,
-    feedMm: 4,
-    logoWidthPx: 576
-  }
+const textSizes: Record<PrintTextSize, { baseFontSizePx: number; fontScale: number }> = {
+  normal: { baseFontSizePx: 10, fontScale: 1 },
+  "slightly-larger": { baseFontSizePx: 12, fontScale: 1.2 },
+  larger: { baseFontSizePx: 13, fontScale: 1.3 }
 };
 
-function isPrintSettings(value: unknown): value is PrintSettings {
-  if (!value || typeof value !== "object") return false;
-  const settings = value as Partial<PrintSettings>;
-  return (
-    [48, 58, 80].includes(settings.paperWidthMm as number)
-    && ["normal", "large", "extra-large"].includes(settings.textSize ?? "")
-    && ["normal", "dark", "extra-dark"].includes(settings.darkness ?? "")
-  );
+function isPrintTextSize(value: unknown): value is PrintTextSize {
+  return value === "normal" || value === "slightly-larger" || value === "larger";
+}
+
+function normalizeSavedTextSize(value: unknown): PrintTextSize | null {
+  if (isPrintTextSize(value)) return value;
+  if (value === "large") return "slightly-larger";
+  if (value === "extra-large") return "larger";
+  return null;
 }
 
 export function getPrintSettings(): PrintSettings {
@@ -87,15 +65,18 @@ export function getPrintSettings(): PrintSettings {
     throw new Error("Saved printer settings are unreadable. Re-save them in Settings > Printing.");
   }
 
-  if (!isPrintSettings(parsed)) {
+  const textSize = parsed && typeof parsed === "object"
+    ? normalizeSavedTextSize((parsed as { textSize?: unknown }).textSize)
+    : null;
+  if (!textSize) {
     throw new Error("Saved printer settings are invalid. Re-save them in Settings > Printing.");
   }
-  return parsed;
+  return { textSize };
 }
 
 export function savePrintSettings(settings: PrintSettings) {
-  if (!isPrintSettings(settings)) {
-    throw new Error("Printer settings contain an unsupported option.");
+  if (!isPrintTextSize(settings.textSize)) {
+    throw new Error("Printer settings contain an unsupported text size.");
   }
   if (typeof window === "undefined") {
     throw new Error("Printer settings can only be saved in this browser.");
@@ -104,18 +85,17 @@ export function savePrintSettings(settings: PrintSettings) {
 }
 
 export function getPrintProfile(settings: PrintSettings = getPrintSettings()): PrintProfile {
-  const width = printWidths[settings.paperWidthMm];
-  const baseFontSizePx = {
-    normal: 12,
-    large: 14,
-    "extra-large": 16
-  }[settings.textSize];
   return {
-    ...width,
-    baseFontSizePx,
-    fontWeight: settings.darkness === "normal" ? 600 : 700,
-    textStrokePx: settings.darkness === "extra-dark" ? 0.15 : 0,
-    textSize: settings.textSize,
-    darkness: settings.darkness
+    paperWidthMm: PAPER_WIDTH_MM,
+    printableWidthMm: PRINTABLE_WIDTH_MM,
+    contentWidthMm: CONTENT_WIDTH_MM,
+    sidePaddingMm: SIDE_PADDING_MM,
+    topPaddingMm: TOP_PADDING_MM,
+    feedMm: FEED_MM,
+    minHeightMm: MIN_HEIGHT_MM,
+    logoWidthPx: LOGO_WIDTH_PX,
+    inverseBlocks: INVERSE_BLOCKS,
+    ...textSizes[settings.textSize],
+    textSize: settings.textSize
   };
 }

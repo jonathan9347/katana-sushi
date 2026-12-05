@@ -1,6 +1,62 @@
 import { getPrintProfile, type PrintProfile } from "../../../print/printConfig";
 
+export const PRINT_LINE_WIDTH = 32;
+
 const activePrints = new Set<string>();
+
+export function plainText(value: unknown) {
+  return String(value ?? "")
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^\x20-\x7e]/g, "?")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function wrapPrintText(value: unknown, width = PRINT_LINE_WIDTH) {
+  const text = plainText(value);
+  if (!text) return [""];
+
+  const lines: string[] = [];
+  let line = "";
+  for (const word of text.split(" ")) {
+    if (word.length > width) {
+      if (line) {
+        lines.push(line);
+        line = "";
+      }
+      for (let offset = 0; offset < word.length; offset += width) {
+        lines.push(word.slice(offset, offset + width));
+      }
+      continue;
+    }
+
+    const next = line ? `${line} ${word}` : word;
+    if (next.length > width) {
+      lines.push(line);
+      line = word;
+    } else {
+      line = next;
+    }
+  }
+  if (line) lines.push(line);
+  return lines;
+}
+
+export function addPrintPair(lines: string[], label: string, value: unknown) {
+  lines.push(...wrapPrintText(`${label}: ${plainText(value)}`));
+}
+
+export function addPrintAmount(lines: string[], label: string, value: string) {
+  const amount = plainText(value);
+  const safeLabel = plainText(label);
+  if (safeLabel.length + amount.length + 1 <= PRINT_LINE_WIDTH) {
+    lines.push(`${safeLabel}${" ".repeat(PRINT_LINE_WIDTH - safeLabel.length - amount.length)}${amount}`);
+    return;
+  }
+  lines.push(...wrapPrintText(safeLabel));
+  lines.push(...wrapPrintText(amount));
+}
 
 function escapeHtml(value: string) {
   return value.replace(/[&<>"']/g, (character) => ({
@@ -14,82 +70,74 @@ function escapeHtml(value: string) {
 
 function stylesheet(profile: PrintProfile, preview = false) {
   const bodyWidth = preview ? "100%" : `${profile.paperWidthMm}mm`;
-  const stroke = profile.textStrokePx > 0
-    ? `body, body * { -webkit-text-stroke: ${profile.textStrokePx}px #000; }`
-    : "";
-  const noteFontSize = Math.max(11, profile.baseFontSizePx - 1);
-  const sectionFontSize = Math.max(12, profile.baseFontSizePx - 1);
-  const titleFontSize = Math.round(profile.baseFontSizePx * 1.45);
-  const stationFontSize = Math.round(profile.baseFontSizePx * 1.8);
-  const tableFontSize = Math.round(profile.baseFontSizePx * 1.9);
-  const totalFontSize = Math.round(profile.baseFontSizePx * 1.7);
+  const scaledFont = (size: number) => `${Number((size * profile.fontScale).toFixed(1))}px`;
 
   return `
     * { box-sizing: border-box; }
     @page { size: ${profile.paperWidthMm}mm auto; margin: 0; }
-    html, body { margin: 0 !important; padding: 0 !important; width: ${bodyWidth}; height: auto; background: #fff !important; color: #000 !important; }
-    body { font-family: Arial, Helvetica, sans-serif; font-size: ${profile.baseFontSizePx}px; line-height: 1.35; font-weight: ${profile.fontWeight}; }
-    body * { color: #000 !important; border-color: #000 !important; border-style: solid !important; }
-    ${stroke}
-    body.print-preview { display: flex; justify-content: center; min-height: 100vh; padding: 12px; background: #eee !important; }
-    .receipt { width: ${profile.paperWidthMm}mm; max-width: ${profile.paperWidthMm}mm; margin: 0 auto; padding: ${profile.topPaddingMm}mm ${profile.sidePaddingMm}mm 0; box-sizing: border-box; color: #000; background: #fff; break-inside: avoid; page-break-inside: avoid; }
-    .print-preview .receipt { flex: 0 0 auto; margin: 0 auto; }
-    .receipt-header { margin: 0 0 2mm; text-align: center; }
+    html, body { margin: 0; width: ${bodyWidth}; background: #fff; color: #000; height: auto; }
+    body { font-family: "Courier New", Courier, monospace; font-size: ${profile.baseFontSizePx}px; line-height: 1.7; font-weight: 400; }
+    body.print-preview { display: flex; justify-content: center; min-height: 100vh; padding: 12px; background: #eee; }
+    .receipt { width: ${profile.paperWidthMm}mm; max-width: 100%; margin: 0 auto; padding: ${profile.topPaddingMm}mm ${profile.sidePaddingMm}mm 0; box-sizing: border-box; color: #000; background: #fff; break-inside: avoid; page-break-inside: avoid; }
+    .print-preview .receipt { flex: 0 0 auto; }
+    .receipt-header { margin: 0 0 3mm; text-align: center; }
     .logo-wrap { width: 100%; margin: 0 auto; }
     .receipt-logo { display: block; width: 100%; height: auto; margin: 0 auto; image-rendering: pixelated; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-    .receipt-logo-fallback { display: none; font-size: ${titleFontSize}px; font-weight: 700; letter-spacing: .1em; text-align: center; }
+    .receipt-logo-fallback { display: none; font-size: ${scaledFont(20)}; font-weight: 700; letter-spacing: .2em; text-align: center; }
     .receipt-logo-fallback.is-visible { display: block; }
     .logo { display: block; width: 100%; height: auto; margin: 0 auto; }
-    .brand-name { margin-top: 1mm; text-align: center; font-size: ${titleFontSize}px; font-weight: 700; letter-spacing: .1em; }
-    .receipt-title { margin: 1mm 0 0; text-align: center; font-size: ${titleFontSize}px; line-height: 1.2; font-weight: 700; letter-spacing: .03em; }
-    .order-title { font-size: ${Math.round(profile.baseFontSizePx * 1.6)}px; letter-spacing: 0; }
-    .not-a-receipt { width: max-content; max-width: 100%; margin: 1mm auto 2mm; border: 2px solid #000; padding: 1px 5px; text-align: center; font-size: ${noteFontSize}px; font-weight: 700; letter-spacing: .06em; }
-    .inverse-block { margin: 2mm 0; padding: 2mm; border: 2px solid #000; background: #fff !important; color: #000 !important; text-align: center; font-weight: 700; }
-    .table-block { width: 100%; font-size: ${tableFontSize}px; letter-spacing: .04em; }
-    .paid-block { width: max-content; margin: 2mm auto; padding: 2mm 4mm; font-size: ${titleFontSize}px; }
-    .status-block { width: 100%; font-size: ${profile.baseFontSizePx}px; letter-spacing: .04em; }
-    .reprint-label { margin: 1mm 0; text-align: center; font-weight: 700; letter-spacing: .08em; }
-    .label-value { min-width: 0; margin: 1.5mm 0; }
-    .label { display: block; font-size: ${noteFontSize}px; font-weight: 700; letter-spacing: .06em; }
+    .brand-name { margin-top: 1mm; text-align: center; font-size: ${scaledFont(11)}; font-weight: 700; letter-spacing: .2em; }
+    .receipt-title { margin: 1mm 0 0; text-align: center; font-size: ${scaledFont(14)}; line-height: 1.7; font-weight: 700; letter-spacing: .06em; }
+    .order-title { font-size: ${scaledFont(16.5)}; letter-spacing: 0; }
+    .not-a-receipt { width: max-content; max-width: 100%; margin: 1mm auto 2mm; border: 2px solid #000; padding: 0 5px; text-align: center; font-size: ${scaledFont(9)}; font-weight: 700; letter-spacing: .12em; }
+    .inverse-block { margin: 2mm 0; padding: 2mm; background: #000; color: #fff; text-align: center; font-weight: 700; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    .table-block { width: 100%; font-size: ${scaledFont(20)}; letter-spacing: .1em; }
+    .paid-block { width: max-content; margin: 2mm auto; padding: 4px 16px; font-size: ${scaledFont(14)}; }
+    .status-block { width: 100%; font-size: ${scaledFont(12)}; letter-spacing: .1em; }
+    .plain-inverse .inverse-block { border: 2px solid #000; background: #fff; color: #000; }
+    .reprint-label { margin: 1mm 0; text-align: center; font-weight: 700; letter-spacing: .12em; }
+    .label-value { min-width: 0; margin: 2mm 0; }
+    .label { display: block; font-size: ${scaledFont(9)}; font-weight: 700; letter-spacing: .12em; }
     .value { display: block; overflow-wrap: anywhere; font-weight: 700; }
-    .receipt-section { margin-top: 2mm; }
-    .section-title { display: table; margin: 0 0 1.5mm; border-bottom: 2px solid #000; font-size: ${sectionFontSize}px; line-height: 1.25; font-weight: 700; letter-spacing: .08em; }
-    .receipt-row { display: flex; min-width: 0; align-items: flex-start; justify-content: space-between; gap: 1.5mm; padding: .8mm 0; line-height: 1.3; }
+    .receipt-section { margin-top: 3mm; }
+    .section-title { display: table; margin: 0 0 2mm; border-bottom: 2px solid #000; font-size: ${scaledFont(9)}; line-height: 1.7; font-weight: 700; letter-spacing: .2em; }
+    .receipt-row { display: flex; min-width: 0; align-items: flex-start; justify-content: space-between; gap: 4px; padding: 1mm 0; line-height: 1.7; }
     .row-label { min-width: 0; flex: 1 1 auto; overflow-wrap: anywhere; }
     .row-value { max-width: 55%; flex: 0 1 auto; overflow-wrap: anywhere; text-align: right; }
     .row-value.amount { max-width: none; flex: 0 0 auto; white-space: nowrap; }
     .strong { font-weight: 700; }
-    .item-row { display: grid; min-width: 0; grid-template-columns: 8mm minmax(0, 1fr) max-content; align-items: start; gap: 1mm; margin: 1mm 0; }
+    .item-row { display: grid; min-width: 0; grid-template-columns: 7mm minmax(0, 1fr) max-content; align-items: start; gap: 1mm; margin: 1mm 0; }
     .item-quantity { font-weight: 700; }
-    .item-name { min-width: 0; overflow-wrap: anywhere; }
-    .item-note { display: block; padding-left: 2mm; overflow-wrap: anywhere; font-size: ${noteFontSize}px; }
+    .item-name { min-width: 0; overflow-wrap: normal; word-break: normal; hyphens: manual; }
+    .item-note { display: block; padding-left: 2mm; overflow-wrap: normal; font-size: ${scaledFont(9)}; }
     .item-amount { white-space: nowrap; text-align: right; font-weight: 700; }
-    .kitchen-station-title { margin: 2mm 0; text-align: center; font-size: ${stationFontSize}px; line-height: 1.15; font-weight: 700; letter-spacing: .02em; }
-    .slip-pair { margin: 1mm 0; text-align: center; font-size: ${profile.baseFontSizePx}px; font-weight: 700; }
+    .kitchen-station-title { margin: 2mm 0; text-align: center; font-size: ${scaledFont(19)}; line-height: 1.2; font-weight: 900; letter-spacing: .04em; }
+    .slip-pair { margin: 1mm 0; text-align: center; font-size: ${scaledFont(12)}; font-weight: 700; }
     .pickup-time-block { margin: 2mm 0; padding: 2mm; border: 2px solid #000; text-align: center; }
-    .pickup-time-block span { display: block; font-size: ${noteFontSize}px; font-weight: 700; letter-spacing: .06em; }
-    .pickup-time-block strong { display: block; font-size: ${stationFontSize}px; line-height: 1.2; font-weight: 700; }
-    .divider { height: 0; margin: 2mm 0; border-top: 1px solid #000; }
-    .heavy-divider { height: 0; margin: 2mm 0; border-top: 3px solid #000; }
+    .pickup-time-block span { display: block; font-size: ${scaledFont(10)}; font-weight: 700; letter-spacing: .12em; }
+    .pickup-time-block strong { display: block; font-size: ${scaledFont(18)}; line-height: 1.3; font-weight: 900; }
+    .divider { height: 0; margin: 2mm 0; border-top: 1px dashed #000; }
+    .heavy-divider { height: 0; margin: 2mm 0; border-top: 4px double #000; }
     .total-block { margin: 2mm 0; text-align: center; }
-    .total-label { display: block; font-size: ${noteFontSize}px; font-weight: 700; letter-spacing: .06em; }
-    .total-amount { display: block; overflow-wrap: anywhere; font-size: ${totalFontSize}px; line-height: 1.3; font-weight: 700; }
-    .receipt-thanks { margin: 1mm 0; overflow-wrap: anywhere; text-align: center; font-size: ${noteFontSize}px; }
+    .total-label { display: block; font-size: ${scaledFont(9)}; font-weight: 700; letter-spacing: .12em; }
+    .total-amount { display: block; overflow-wrap: anywhere; font-size: ${scaledFont(20)}; line-height: 1.7; font-weight: 700; }
+    .receipt-thanks { margin: 1mm 0; overflow-wrap: anywhere; text-align: center; font-size: ${scaledFont(9)}; }
     .strong-thanks { font-weight: 700; }
-    .booking-status { margin: 0 0 2mm; text-align: center; font-size: ${noteFontSize}px; }
+    .booking-status { margin: 0 0 2mm; text-align: center; font-size: ${scaledFont(9)}; }
     .payment-history-entry { margin: 1mm 0; }
-    .payment-reference { margin: 0; padding-left: 7mm; font-size: ${noteFontSize}px; overflow-wrap: anywhere; }
-    .receipt-feed { height: ${profile.feedMm}mm; }
+    .payment-reference { margin: 0; padding-left: 7mm; font-size: ${scaledFont(9)}; overflow-wrap: anywhere; }
+    .receipt-feed { height: 0; }
     .plain-lines { width: 100%; margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
     .staff-details-print-copy { position: static !important; inset: auto !important; width: 100% !important; max-width: none !important; min-height: 0 !important; margin: 0 auto !important; overflow: visible !important; border: 0 !important; border-radius: 0 !important; background: #fff !important; color: #000 !important; box-shadow: none !important; }
+    .staff-details-print-copy .receipt { width: 100%; max-width: ${profile.paperWidthMm}mm; margin: 0 auto; padding: ${profile.topPaddingMm}mm ${profile.sidePaddingMm}mm 0; border: 0 !important; border-radius: 0 !important; box-shadow: none !important; }
     .staff-details-print-copy .staff-details-close,
     .staff-details-print-copy .staff-details-tabs,
     .staff-details-print-copy .staff-details-footer { display: none !important; }
     .staff-details-print-copy,
-    .staff-details-print-copy * { color: #000 !important; font-size: ${profile.baseFontSizePx}px !important; font-weight: 700 !important; line-height: 1.35 !important; }
+    .staff-details-print-copy * { color: #000 !important; font-size: ${profile.baseFontSizePx}px !important; }
     .staff-details-print-copy h1,
     .staff-details-print-copy h2,
-    .staff-details-print-copy h3 { font-size: ${titleFontSize}px !important; }
+    .staff-details-print-copy h3 { font-size: ${scaledFont(14)} !important; }
     .staff-details-print-copy .staff-details-header { background: #fff !important; color: #000 !important; }
     .staff-details-print-copy .staff-details-body { max-height: none !important; overflow: visible !important; }
     @media print {
@@ -116,12 +164,13 @@ function buildDocument(
   pages?: string[],
   options: { preview?: boolean; includePageStyles?: boolean } = {}
 ) {
+  const blockClass = profile.inverseBlocks ? "" : "plain-inverse";
   const receiptContent = pages
     ? pages.map((page) => `<main class="receipt receipt-page">${page}</main>`).join("")
     : `<main class="receipt">${content}</main>`;
   const copiedStyles = options.includePageStyles ? pageStylesMarkup() : "";
   return `<!doctype html>
-    <html class="darkness-${profile.darkness}">
+    <html class="${blockClass}">
       <head>
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -231,6 +280,25 @@ export function printReceiptDocument(options: {
       if (!ready[index]) showLogoFallback(image);
     });
 
+    const pageHeights = options.pages
+      ? Array.from(frameDocument.querySelectorAll<HTMLElement>(".receipt-page"), (page) => page.scrollHeight)
+      : [];
+    const contentHeightPx = pageHeights.length > 0
+      ? Math.max(...pageHeights)
+      : frameDocument.documentElement.scrollHeight;
+    const heightMm = Math.max(
+      profile.minHeightMm,
+      Math.ceil(contentHeightPx / 96 * 25.4 + profile.feedMm)
+    );
+    const pageStyle = frameDocument.createElement("style");
+    pageStyle.textContent = `
+      @page { size: ${profile.paperWidthMm}mm ${heightMm}mm; margin: 0; }
+      html, body { width: ${profile.paperWidthMm}mm; margin: 0; padding: 0; height: auto; }
+      .receipt { width: ${profile.paperWidthMm}mm; padding: ${profile.topPaddingMm}mm ${profile.sidePaddingMm}mm 0; }
+      .receipt-feed { height: ${profile.feedMm}mm; }
+    `;
+    frameDocument.head.appendChild(pageStyle);
+
     frameWindow.focus();
     frameWindow.print();
   })().catch((error: unknown) => {
@@ -262,5 +330,23 @@ export function printReceiptElement(options: {
     includePageStyles: true,
     onAfterPrint: options.onAfterPrint,
     onError: options.onError
+  });
+}
+
+export function printPlainLines(
+  title: string,
+  lines: string[],
+  afterPrint?: () => void,
+  onError?: (error: unknown) => void
+) {
+  const content = `<pre class="plain-lines">${escapeHtml(lines
+    .flatMap((line) => wrapPrintText(line))
+    .join("\n"))}</pre><div class="receipt-feed" aria-hidden="true"></div>`;
+  return printReceiptDocument({
+    key: `plain:${title}`,
+    title,
+    content,
+    onAfterPrint: afterPrint,
+    onError
   });
 }

@@ -401,16 +401,21 @@ export function renderCateringReceipt(
 }
 
 export function renderPrinterTestSlip(profile: PrintProfile = getPrintProfile()) {
+  const textSizeLabel = {
+    normal: "Normal",
+    "slightly-larger": "Slightly larger",
+    larger: "Larger"
+  }[profile.textSize];
   return `${header("PRINTER TEST SLIP", true, profile, "receipt-title order-title")}
     ${labelValue("PAPER WIDTH", `${profile.paperWidthMm} mm`)}
     ${labelValue("PRINTABLE WIDTH", `${profile.printableWidthMm} mm`)}
-    ${labelValue("TEXT SIZE", profile.textSize)}
-    ${labelValue("DARKNESS", profile.darkness)}
+    ${labelValue("CONTENT WIDTH", `${profile.contentWidthMm} mm`)}
+    ${labelValue("TEXT SIZE", `${textSizeLabel} (${profile.baseFontSizePx} px)`)}
     ${divider(true)}
-    ${section("SAMPLE ITEMS", `${itemRow(1, "California Roll", 180)}${itemRow(2, "Iced Tea", 120, "No ice")}`)}
+    ${section("SAMPLE ITEMS", `${itemRow(1, "Mango Roll", 180)}${itemRow(2, "Iced Tea", 120, "No ice")}`)}
     ${divider(true)}
     ${totalBlock("SAMPLE TOTAL", 300)}
     ${divider()}
-    <p class="receipt-thanks">Check alignment and darkness.</p>
+    <p class="receipt-thanks">Check alignment and readability.</p>
     ${feedSpace()}`;
 }
