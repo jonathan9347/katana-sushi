@@ -31,7 +31,7 @@ import {
 } from "../services/productCartCompatibility.service";
 import { calculateSeniorPwdDiscount } from "../services/seniorPwdDiscount.service";
 import {
-  convertInventoryQuantity,
+  inventoryUnitsMatch,
   consumeMaterialStock,
   getActiveCateringReservationQuantity,
   lockMaterialForUpdate,
@@ -374,26 +374,18 @@ async function findInventoryNeeds(
 ) {
   const needs = new Map<string, { raw_material_id: string; material_name: string; quantity: number; unit: string }>();
   const productsById = new Map(products.map((product) => [product.id, product]));
-  const ingredientMaterialIds = products.flatMap((product) =>
-    (product.recipes[0]?.recipe_ingredients ?? []).map((ingredient) => ingredient.raw_material.id)
-  );
   const beverageMaterialNames = Array.from(new Set(products
     .filter((product) =>
       product.category.trim().toLowerCase() === "beverage"
       && (product.recipes[0]?.recipe_ingredients.length ?? 0) === 0
     )
     .map((product) => getBeverageStockMaterialName(product.name))));
-  const [conversionRules, beverageMaterials] = await Promise.all([
-    tx.conversionRule.findMany({
-      where: { raw_material_id: { in: ingredientMaterialIds } }
-    }),
-    beverageMaterialNames.length > 0
-      ? tx.rawMaterial.findMany({
-          where: { name: { in: beverageMaterialNames }, is_deleted: false },
-          select: { id: true, name: true, unit: true }
-        })
-      : Promise.resolve([])
-  ]);
+  const beverageMaterials = beverageMaterialNames.length > 0
+    ? await tx.rawMaterial.findMany({
+        where: { name: { in: beverageMaterialNames }, is_deleted: false },
+        select: { id: true, name: true, unit: true }
+      })
+    : [];
   const beverageMaterialsByName = new Map(beverageMaterials.map((material) => [material.name, material]));
 
   for (const item of items) {
@@ -426,13 +418,14 @@ async function findInventoryNeeds(
 
     for (const ingredient of ingredients) {
       const material = ingredient.raw_material;
-      const quantity = convertInventoryQuantity(
-        Number(ingredient.quantity_per_yield),
-        ingredient.unit,
-        material.unit,
-        material.id,
-        conversionRules
-      ) * item.quantity;
+      if (!inventoryUnitsMatch(ingredient.unit, material.unit)) {
+        throw new InventoryError(
+          `${product.name} recipe unit for ${material.name} does not match its stock unit.`,
+          "UNIT_MISMATCH",
+          409
+        );
+      }
+      const quantity = Number(ingredient.quantity_per_yield) * item.quantity;
       const current = needs.get(material.id);
       needs.set(material.id, {
         raw_material_id: material.id,
