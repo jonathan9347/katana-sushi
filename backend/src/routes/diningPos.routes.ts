@@ -4,6 +4,12 @@ import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { prisma } from "../lib/prisma";
 import { getBeverageStockMaterialName } from "../lib/beverageStock";
+import {
+  buildUnlimitedPackageLines,
+  keepPositiveQuantityLines,
+  unlimitedPaxCountSchema,
+  unlimitedRoundGuestCountSchema
+} from "../lib/unlimitedCheckout";
 import { normalizeTableStatus } from "../services/tableStatus.service";
 import {
   assertCanArchiveTable,
@@ -25,8 +31,8 @@ import {
 } from "../services/productCartCompatibility.service";
 import { calculateSeniorPwdDiscount } from "../services/seniorPwdDiscount.service";
 import {
+  convertInventoryQuantity,
   consumeMaterialStock,
-  inventoryUnitsMatch,
   getActiveCateringReservationQuantity,
   lockMaterialForUpdate,
   recordReservationMovement,
@@ -124,7 +130,7 @@ const atomicDiningConfirmationSchema = z.object({
   orderType: z.enum(["ala_carte", "unlimited"]),
   unlimitedSessionId: z.string().min(1).optional(),
   unlimitedRoundId: z.string().min(1).optional(),
-  paxCount: z.coerce.number().int().positive().max(100).optional(),
+  paxCount: unlimitedPaxCountSchema.optional(),
   items: z.array(diningOrderItemSchema).min(1).max(100)
 }).superRefine((value, context) => {
   if (value.orderType === "unlimited" && !value.paxCount) {
@@ -232,7 +238,8 @@ async function getDiningSession(tx: Prisma.TransactionClient, sessionId: string)
   return tx.diningTableSession.findUnique({
     where: { id: sessionId },
     include: {
-      table: true,
+      table: { include: { linked_tables: { select: { id: true } } } },
+      table_combination: { select: { members: { select: { table_id: true } } } },
       guests: { orderBy: { guest_number: "asc" } },
       orders: {
         include: {
@@ -367,6 +374,27 @@ async function findInventoryNeeds(
 ) {
   const needs = new Map<string, { raw_material_id: string; material_name: string; quantity: number; unit: string }>();
   const productsById = new Map(products.map((product) => [product.id, product]));
+  const ingredientMaterialIds = products.flatMap((product) =>
+    (product.recipes[0]?.recipe_ingredients ?? []).map((ingredient) => ingredient.raw_material.id)
+  );
+  const beverageMaterialNames = Array.from(new Set(products
+    .filter((product) =>
+      product.category.trim().toLowerCase() === "beverage"
+      && (product.recipes[0]?.recipe_ingredients.length ?? 0) === 0
+    )
+    .map((product) => getBeverageStockMaterialName(product.name))));
+  const [conversionRules, beverageMaterials] = await Promise.all([
+    tx.conversionRule.findMany({
+      where: { raw_material_id: { in: ingredientMaterialIds } }
+    }),
+    beverageMaterialNames.length > 0
+      ? tx.rawMaterial.findMany({
+          where: { name: { in: beverageMaterialNames }, is_deleted: false },
+          select: { id: true, name: true, unit: true }
+        })
+      : Promise.resolve([])
+  ]);
+  const beverageMaterialsByName = new Map(beverageMaterials.map((material) => [material.name, material]));
 
   for (const item of items) {
     const product = productsById.get(item.productId);
@@ -375,10 +403,7 @@ async function findInventoryNeeds(
     }
     const ingredients = product.recipes[0]?.recipe_ingredients ?? [];
     if (ingredients.length === 0 && product.category.trim().toLowerCase() === "beverage") {
-      const material = await tx.rawMaterial.findFirst({
-        where: { name: getBeverageStockMaterialName(product.name), is_deleted: false },
-        select: { id: true, name: true, unit: true }
-      });
+      const material = beverageMaterialsByName.get(getBeverageStockMaterialName(product.name));
       if (!material) {
         throw new InventoryError(`${product.name} has no linked inventory ingredient.`, "RECIPE_MISSING", 409);
       }
@@ -401,14 +426,13 @@ async function findInventoryNeeds(
 
     for (const ingredient of ingredients) {
       const material = ingredient.raw_material;
-      if (!inventoryUnitsMatch(ingredient.unit, material.unit)) {
-        throw new InventoryError(
-          `${product.name} recipe unit for ${material.name} does not match its stock unit.`,
-          "UNIT_MISMATCH",
-          409
-        );
-      }
-      const quantity = Number(ingredient.quantity_per_yield) * item.quantity;
+      const quantity = convertInventoryQuantity(
+        Number(ingredient.quantity_per_yield),
+        ingredient.unit,
+        material.unit,
+        material.id,
+        conversionRules
+      ) * item.quantity;
       const current = needs.get(material.id);
       needs.set(material.id, {
         raw_material_id: material.id,
@@ -431,11 +455,14 @@ async function commitDineInOrder(
   sessionId: string,
   creatorId: string,
   body: z.infer<typeof diningOrderCommitSchema>,
-  orderNumber: string
+  orderNumber: string,
+  sessionIsLocked = false
 ) {
-  await tx.$queryRaw<Array<{ id: string }>>`
-    SELECT id FROM dining_table_sessions WHERE id = ${sessionId} FOR UPDATE
-  `;
+  if (!sessionIsLocked) {
+    await tx.$queryRaw<Array<{ id: string }>>`
+      SELECT id FROM dining_table_sessions WHERE id = ${sessionId} FOR UPDATE
+    `;
+  }
   const session = await tx.diningTableSession.findUnique({
     where: { id: sessionId },
     include: { table: true, guests: true }
@@ -676,46 +703,21 @@ async function buildCheckout(
   const unlimitedPackages = session.unlimited_sessions
     .filter((unlimited) => unlimited.status === "completed")
     .flatMap((unlimited) => {
-      const roundsWithGuestCounts = unlimited.rounds.filter((round) => round.pax_count !== null);
-      const roundPackages = roundsWithGuestCounts.map((round) => ({
-        session_id: unlimited.id,
-        round_number: round.round_number,
-        name: `Unlimited round ${round.round_number}`,
-        covers: round.pax_count!,
-        price_per_cover: Number(unlimited.price_per_pax),
-        total: money(round.pax_count! * Number(unlimited.price_per_pax))
-      }));
-      if (roundPackages.length === 0) {
-        return [{
-          session_id: unlimited.id,
-          round_number: null,
-          name: "Unlimited package",
-          covers: unlimited.pax_count,
-          price_per_cover: Number(unlimited.price_per_pax),
-          total: money(unlimited.pax_count * Number(unlimited.price_per_pax))
-        }];
-      }
-      const recordedCovers = roundPackages.reduce((total, item) => total + item.covers, 0);
-      const legacyCovers = Math.max(unlimited.pax_count - recordedCovers, 0);
-      return legacyCovers > 0
-        ? [{
-            session_id: unlimited.id,
-            round_number: null,
-            name: "Unlimited package",
-            covers: legacyCovers,
-            price_per_cover: Number(unlimited.price_per_pax),
-            total: money(legacyCovers * Number(unlimited.price_per_pax))
-          }, ...roundPackages]
-        : roundPackages;
+      return buildUnlimitedPackageLines({
+        sessionId: unlimited.id,
+        paxCount: unlimited.pax_count,
+        pricePerPerson: Number(unlimited.price_per_pax),
+        rounds: unlimited.rounds
+      });
     });
   const unlimitedAmount = unlimitedPackages.reduce((total, item) => total + item.total, 0);
-  const leftoverLines = session.unlimited_sessions.flatMap((unlimited) =>
+  const leftoverLines = keepPositiveQuantityLines(session.unlimited_sessions.flatMap((unlimited) =>
     unlimited.leftover_items.map((item) => ({
       name: `Unlimited leftovers - ${item.selling_product.name}`,
       quantity: item.quantity,
       total: Number(item.charge_amount)
     }))
-  );
+  ));
   const leftoverAmount = leftoverLines.reduce((total, item) => total + item.total, 0);
   const subtotal = money(aLaCarteAmount + unlimitedOrderAmount + unlimitedAmount + leftoverAmount);
   const discountBase = aLaCarteAmount + unlimitedOrderItems
@@ -1666,6 +1668,28 @@ router.patch(
 );
 
 router.get(
+  "/api/pos/dining/orders/by-idempotency-key/:key",
+  roleGuard(["admin", "cashier"]),
+  asyncRoute(async (req, res) => {
+    const key = z.string().min(16).max(128).parse(req.params.key);
+    const order = await prisma.diningOrder.findUnique({
+      where: { idempotency_key: key },
+      include: {
+        items: {
+          include: {
+            guest: true,
+            selling_product: { select: { kitchen_station: true } }
+          }
+        },
+        dining_session: { select: { id: true, table_id: true } }
+      }
+    });
+    if (!order) throw new InventoryError("Committed dine-in order not found.", "ORDER_NOT_FOUND", 404);
+    return res.json({ order, replayed: true });
+  })
+);
+
+router.get(
   "/api/pos/dining/orders/:id",
   roleGuard(["admin", "cashier"]),
   asyncRoute(async (req, res) => {
@@ -1853,15 +1877,17 @@ router.post(
         if (transactionReplay) return transactionReplay;
 
         let sessionId: string;
+        let sessionTableId: string;
         if (body.selection.type === "session") {
           const session = await tx.diningTableSession.findUnique({
             where: { id: body.selection.sessionId },
-            select: { id: true, status: true }
+            select: { id: true, status: true, table_id: true }
           });
           if (!session || session.status !== "active") {
             throw new InventoryError("Active dining session not found.", "SESSION_NOT_FOUND", 404);
           }
           sessionId = session.id;
+          sessionTableId = session.table_id;
         } else if (body.selection.type === "table") {
           const table = await tx.table.findUnique({ where: { id: body.selection.tableId } });
           if (!table) throw new InventoryError("Table not found.", "TABLE_NOT_FOUND", 404);
@@ -1888,6 +1914,7 @@ router.post(
           });
           await tx.table.update({ where: { id: table.id }, data: { status: "occupied" } });
           sessionId = session.id;
+          sessionTableId = table.id;
         } else {
           const reservation = await tx.reservation.findUnique({
             where: { id: body.selection.reservationId },
@@ -2121,6 +2148,7 @@ router.post(
             }
           });
           sessionId = session.id;
+          sessionTableId = primaryAssignment.table_id;
         }
 
         const orderBody: z.infer<typeof diningOrderCommitSchema> = {
@@ -2147,10 +2175,7 @@ router.post(
             const unlimited = await tx.unlimitedSession.create({
               data: {
                 dining_session_id: sessionId,
-                table_id: (await tx.diningTableSession.findUniqueOrThrow({
-                  where: { id: sessionId },
-                  select: { table_id: true }
-                })).table_id,
+                table_id: sessionTableId,
                 pax_count: body.paxCount!,
                 price_per_pax: settings.price_per_person,
                 total_paid: 0,
@@ -2175,7 +2200,14 @@ router.post(
           }
         }
 
-        return commitDineInOrder(tx, sessionId, creatorId, orderBody, orderNumber);
+        return commitDineInOrder(
+          tx,
+          sessionId,
+          creatorId,
+          orderBody,
+          orderNumber,
+          body.selection.type === "session"
+        );
       }, { maxWait: 10_000, timeout: 30_000 });
       return res.status(result.replayed ? 200 : 201).json(result);
     } catch (error) {
@@ -2304,7 +2336,7 @@ router.post(
   roleGuard(["admin", "cashier"]),
   asyncRoute(async (req, res) => {
     const body = z.object({
-      paxCount: z.coerce.number().int().positive().max(100),
+      paxCount: unlimitedPaxCountSchema,
       startTimer: z.boolean().default(true)
     }).parse(req.body);
     const sessionId = z.string().min(1).parse(req.params.id);
@@ -2390,9 +2422,7 @@ router.post(
   "/api/pos/dining/unlimited-sessions/:id/rounds",
   roleGuard(["admin", "cashier"]),
   asyncRoute(async (req, res) => {
-    const body = z.object({
-      additionalGuests: z.coerce.number().int().min(0).max(100)
-    }).parse(req.body);
+    const body = unlimitedRoundGuestCountSchema.parse(req.body);
     const unlimitedId = z.string().min(1).parse(req.params.id);
     const result = await prisma.$transaction(async (tx) => {
       await tx.$queryRaw<Array<{ id: string }>>`
@@ -2436,6 +2466,54 @@ router.post(
       return { round, unlimited_session: updatedSession };
     });
     return res.status(201).json(result);
+  })
+);
+
+router.patch(
+  "/api/pos/dining/unlimited-sessions/:id/rounds/:roundId/guests",
+  roleGuard(["admin", "cashier"]),
+  asyncRoute(async (req, res) => {
+    const body = unlimitedRoundGuestCountSchema.parse(req.body);
+    const unlimitedId = z.string().min(1).parse(req.params.id);
+    const roundId = z.string().min(1).parse(req.params.roundId);
+    const result = await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw<Array<{ id: string }>>`
+        SELECT id FROM unlimited_sessions WHERE id = ${unlimitedId} FOR UPDATE
+      `;
+      const session = await tx.unlimitedSession.findUnique({
+        where: { id: unlimitedId },
+        include: { rounds: { orderBy: { round_number: "asc" } } }
+      });
+      if (!session || session.status !== "active" || !session.dining_session_id) {
+        throw new InventoryError("Active table Unlimited session not found.", "UNLIMITED_SESSION_NOT_FOUND", 404);
+      }
+      if (session.first_round_at && session.ends_at.getTime() <= Date.now()) {
+        throw new InventoryError("The Unlimited timer has expired.", "UNLIMITED_SESSION_EXPIRED", 409);
+      }
+      const round = session.rounds.find((item) => item.id === roundId);
+      if (!round) {
+        throw new InventoryError("The selected Unlimited round does not belong to this package.", "UNLIMITED_ROUND_NOT_FOUND", 404);
+      }
+      if (round.round_number === 1) {
+        throw new InventoryError("The first Unlimited round must have at least one guest.", "UNLIMITED_FIRST_ROUND_GUESTS_REQUIRED", 400);
+      }
+      const currentGuestCount = round.pax_count ?? 0;
+      const nextSessionGuestCount = session.pax_count + body.additionalGuests - currentGuestCount;
+      if (nextSessionGuestCount < 1 || nextSessionGuestCount > 100) {
+        throw new InventoryError("Unlimited headcount must remain between 1 and 100 guests.", "UNLIMITED_HEADCOUNT_LIMIT", 400);
+      }
+      const updatedRound = await tx.unlimitedRound.update({
+        where: { id: round.id },
+        data: { pax_count: body.additionalGuests }
+      });
+      const updatedSession = await tx.unlimitedSession.update({
+        where: { id: session.id },
+        data: { pax_count: nextSessionGuestCount },
+        include: { rounds: { orderBy: { round_number: "asc" } } }
+      });
+      return { round: updatedRound, unlimited_session: updatedSession };
+    });
+    return res.json(result);
   })
 );
 
@@ -2619,6 +2697,13 @@ router.post(
       if (Math.round(totals.total * 100) !== Math.round(body.billTotal * 100)) {
         throw new InventoryError("The bill changed while it was printing. Refresh and print the bill again.", "BILL_CHANGED", 409);
       }
+      if (
+        current.bill_printed_at
+        && current.bill_printed_guest_count === body.guestCount
+        && current.bill_printed_senior_pwd_count === body.seniorPwdCount
+      ) {
+        return current;
+      }
       return tx.diningTableSession.update({
         where: { id: sessionId },
         data: {
@@ -2629,6 +2714,27 @@ router.post(
       });
     });
     return res.json({ session });
+  })
+);
+
+router.get(
+  "/api/pos/dining/sessions/:id/checkout-result",
+  roleGuard(["admin", "cashier"]),
+  asyncRoute(async (req, res) => {
+    const sessionId = z.string().min(1).parse(req.params.id);
+    const transaction = await prisma.posTransaction.findUnique({
+      where: { dining_session_id: sessionId },
+      include: {
+        items: { include: { selling_product: true } },
+        charges: true,
+        cashier: { select: { id: true, name: true } },
+        dining_session: { include: { table: true, guests: true } }
+      }
+    });
+    if (!transaction) {
+      throw new InventoryError("Completed table checkout not found.", "CHECKOUT_NOT_FOUND", 404);
+    }
+    return res.json({ transaction, replayed: true });
   })
 );
 
@@ -2666,18 +2772,10 @@ router.post(
         throw new InventoryError("Cash received must be at least the amount due.", "INSUFFICIENT_CASH", 400);
       }
       const received = body.paymentMethod === "cash" ? Number(body.cashReceived ?? 0) : null;
-      const tableHistory = await tx.diningTableSession.findUniqueOrThrow({
-        where: { id: session.id },
-        select: {
-          table_id: true,
-          table: { select: { linked_tables: { select: { id: true } } } },
-          table_combination: { select: { members: { select: { table_id: true } } } }
-        }
-      });
       const tableIdsSnapshot = Array.from(new Set([
-        tableHistory.table_id,
-        ...tableHistory.table.linked_tables.map((table) => table.id),
-        ...(tableHistory.table_combination?.members.map((member) => member.table_id) ?? [])
+        session.table_id,
+        ...session.table.linked_tables.map((table) => table.id),
+        ...(session.table_combination?.members.map((member) => member.table_id) ?? [])
       ]));
       const transaction = await tx.posTransaction.create({
         data: {
@@ -2712,7 +2810,7 @@ router.post(
             }))
           },
           charges: {
-            create: [
+            create: keepPositiveQuantityLines([
               ...totals.unlimitedPackages.map((item) => ({
                 line_type: "unlimited_package",
                 name_snapshot: `${item.name} - ${item.covers} covers`,
@@ -2727,7 +2825,7 @@ router.post(
                 unit_price: money(item.total / item.quantity),
                 total_price: item.total
               }))
-            ]
+            ])
           }
         },
         include: {

@@ -2,6 +2,14 @@ import axios from "axios";
 
 export function getApiErrorMessage(error: unknown, fallback: string) {
   if (axios.isAxiosError(error)) {
+    if (error.code === "ECONNABORTED" || error.code === "ETIMEDOUT") {
+      return "The request timed out. Check the connection and try again.";
+    }
+
+    if (error.code === "ERR_NETWORK") {
+      return "The server could not be reached. Check the connection and try again.";
+    }
+
     const data = error.response?.data;
 
     if (typeof data === "string" && data.trim()) {

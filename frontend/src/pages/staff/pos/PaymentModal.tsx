@@ -1,5 +1,5 @@
 import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
-import { Banknote, Landmark, Smartphone } from "lucide-react";
+import { Banknote, Landmark, LoaderCircle, Smartphone } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { Button } from "../../../components/ui/button";
 import { Dialog } from "../../../components/ui/dialog";
@@ -180,7 +180,9 @@ export default function PaymentModal({ open, total, tableName = null, pending, p
             Cancel
           </Button>
           <Button className="min-h-11 pos-payment-primary" disabled={!canConfirm || pending}>
-            {pending ? "Processing..." : "Complete payment"}
+            {pending
+              ? <><LoaderCircle className="pos-action-spinner mr-2 inline h-4 w-4" aria-hidden="true" />Processing...</>
+              : "Complete payment"}
           </Button>
         </div>
       </form>

@@ -5,6 +5,8 @@ import { Dialog } from "../../../components/ui/dialog";
 import UnlimitedTimer from "../../../components/pos/UnlimitedTimer";
 import { usePosCart, type PosCartKey } from "./store";
 import { api } from "../../../lib/api";
+import { runIdempotentRequest } from "../../../lib/safeApiRequest";
+import { usePosProductsQuery } from "./posQueries";
 import { useToast } from "../../../hooks/useToast";
 import { formatDateTime, humanizeEnum, shortRef } from "../../../lib/display";
 import type { KitchenStation } from "../../../lib/kitchenStation";
@@ -426,6 +428,7 @@ export default function DiningService({
   onBackToBoardRef.current = onBackToBoard;
   const queryClient = useQueryClient();
   const { toast } = useToast();
+  const diningPollingPaused = showCheckout || addTableOpen || Boolean(tableAvailabilitySelection);
   const aLaCarteDraftItems = carts.dine_in_ala_carte;
   const unlimitedDraftItems = carts.dine_in_unlimited;
   const cartKey: PosCartKey = orderType === "ala_carte" ? "dine_in_ala_carte" : "dine_in_unlimited";
@@ -507,13 +510,17 @@ export default function DiningService({
     queryKey: ["pos", "dining", "tables"],
     queryFn: async () => (await api.get<{ tables: DiningTable[] }>("/api/pos/dining/tables")).data.tables,
     enabled: !kitchenOnly,
-    refetchInterval: 15000
+    refetchInterval: diningPollingPaused ? false : 12000,
+    refetchIntervalInBackground: false,
+    refetchOnWindowFocus: false
   });
   const sessionsQuery = useQuery({
     queryKey: ["pos", "dining", "sessions"],
     queryFn: async () => (await api.get<{ sessions: DiningSession[] }>("/api/pos/dining/sessions")).data.sessions,
     enabled: !kitchenOnly,
-    refetchInterval: 10000
+    refetchInterval: diningPollingPaused ? false : 12000,
+    refetchIntervalInBackground: false,
+    refetchOnWindowFocus: false
   });
   const upcomingReservationsQuery = useQuery({
     queryKey: ["pos", "dining", "upcoming-reservations"],
@@ -521,8 +528,9 @@ export default function DiningService({
       "/api/pos/dining/upcoming-reservations"
     )).data.reservations,
     enabled: !kitchenOnly,
-    refetchInterval: 15000,
-    refetchOnWindowFocus: true
+    refetchInterval: diningPollingPaused ? false : 12000,
+    refetchIntervalInBackground: false,
+    refetchOnWindowFocus: false
   });
   const kitchenQuery = useQuery({
     queryKey: ["pos", "kitchen", "orders"],
@@ -530,11 +538,7 @@ export default function DiningService({
     refetchInterval: 10000,
     enabled: !boardOnly
   });
-  const productsQuery = useQuery({
-    queryKey: ["products"],
-    queryFn: async () => (await api.get<{ products: PosProduct[] }>("/api/products")).data.products,
-    enabled: !kitchenOnly && !boardOnly
-  });
+  const productsQuery = usePosProductsQuery(!kitchenOnly && !boardOnly);
   const unlimitedSettingsQuery = useQuery({
     queryKey: ["admin", "unlimited", "settings"],
     queryFn: async () =>
@@ -637,18 +641,31 @@ export default function DiningService({
       queryClient.invalidateQueries({ queryKey: ["pos", "dining", "sessions"], exact: true }),
       queryClient.invalidateQueries({ queryKey: ["pos", "dining", "upcoming-reservations"], exact: true }),
       queryClient.invalidateQueries({ queryKey: ["pos", "kitchen", "orders"], exact: true }),
-      queryClient.invalidateQueries({ queryKey: ["inventory"] }),
-      queryClient.invalidateQueries({ queryKey: ["products"] })
+      queryClient.invalidateQueries({ queryKey: ["inventory"] })
     ]);
   };
   const runMutation = useMutation({
     mutationFn: async (action: DiningAction): Promise<DiningActionResult> => {
       if (action.method === "post") {
-        return (await api.post<{
+        const request = async () => (await api.post<{
           transaction?: CheckoutTransaction;
           replayed?: boolean;
           session?: { id: string };
         }>(action.url, action.body)).data;
+        const checkoutMatch = action.url.match(/^\/api\/pos\/dining\/sessions\/([^/]+)\/checkout$/);
+        if (checkoutMatch) {
+          const sessionId = checkoutMatch[1];
+          return runIdempotentRequest(
+            request,
+            async () => (await api.get<{
+              transaction?: CheckoutTransaction;
+              replayed?: boolean;
+              session?: { id: string };
+            }>(`/api/pos/dining/sessions/${encodeURIComponent(sessionId)}/checkout-result`)).data,
+            "table checkout"
+          );
+        }
+        return request();
       }
       await api.patch(action.url, action.body);
       return {};
@@ -675,6 +692,7 @@ export default function DiningService({
       if (action.url.endsWith("/checkout")) {
         if (result.transaction) setCompletedTransaction(result.transaction);
         const tableNumber = session?.table.table_number ?? result.transaction?.table_number_snapshot;
+        queryClient.invalidateQueries({ queryKey: ["products"] });
         toast(`Payment complete, Table ${tableNumber ?? ""} is free`);
         setSelectedSessionId("");
         resetDraftForSessionChange();
@@ -719,10 +737,8 @@ export default function DiningService({
   });
 
   const commitOrder = useMutation({
-    mutationFn: async ({ review }: CommitOrderInput) => (
-      await api.post<{ order: CommittedDiningOrder; replayed: boolean }>(
-        `/api/pos/dining/sessions/${review.sessionId}/orders`,
-        {
+    mutationFn: async ({ review }: CommitOrderInput) => {
+      const body = {
           idempotencyKey: review.idempotencyKey,
           orderType: review.orderType,
           ...(review.unlimitedSessionId ? { unlimitedSessionId: review.unlimitedSessionId } : {}),
@@ -731,9 +747,18 @@ export default function DiningService({
             quantity,
             expectedUnitPrice
           }))
-        }
-      )
-    ).data,
+      };
+      return runIdempotentRequest(
+        async () => (await api.post<{ order: CommittedDiningOrder; replayed: boolean }>(
+          `/api/pos/dining/sessions/${review.sessionId}/orders`,
+          body
+        )).data,
+        async () => (await api.get<{ order: CommittedDiningOrder; replayed: boolean }>(
+          `/api/pos/dining/orders/by-idempotency-key/${encodeURIComponent(review.idempotencyKey)}`
+        )).data,
+        "dine-in order confirmation"
+      );
+    },
     onSuccess: async (result, input) => {
       const cartType = input.review.orderType;
       sessionStorage.setItem(LAST_COMMITTED_ORDER_STORAGE_KEY, result.order.id);
@@ -775,6 +800,7 @@ export default function DiningService({
         toast("This order is already being printed. Use Reprint after it finishes.", "error");
       }
       await refreshQueries();
+      await queryClient.invalidateQueries({ queryKey: ["products"] });
     },
     onError: async (error) => {
       confirmClickLocked.current = false;
@@ -790,7 +816,10 @@ export default function DiningService({
       (await api.patch(`/api/pos/kitchen/orders/${input.orderId}/status`, { status: input.status })).data,
     onSuccess: async (_data, input) => {
       await refreshQueries();
-      if (input.status === "released") toast("Ticket released; ingredient stock was deducted.");
+      if (input.status === "released") {
+        await queryClient.invalidateQueries({ queryKey: ["products"] });
+        toast("Ticket released; ingredient stock was deducted.");
+      }
       if (input.status === "cancelled") toast("Reserved ingredients were released.");
     },
     onError: (error) => toast(errorMessage(error), "error")
@@ -2007,7 +2036,7 @@ function CheckoutBill({
       {preview.unlimited_order_lines.map((line, index) => (
         <BillLine key={`unlimited-order-${index}`} label={`Unlimited order · ${line.quantity} × ${line.name}`} amount={line.total_price} />
       ))}
-      {preview.unlimited_lines.map((line, index) => (
+      {preview.unlimited_lines.filter((line) => line.quantity > 0).map((line, index) => (
         <BillLine key={`unlimited-${index}`} label={`${line.name} · ${line.quantity} covers × ${money(line.unit_price)}`} amount={line.total_price} />
       ))}
       {preview.leftover_lines.map((line, index) => <BillLine key={`leftover-${index}`} label={`${line.name} · ${line.quantity}`} amount={line.total} />)}

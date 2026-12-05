@@ -598,10 +598,11 @@
 
 .pos-headcount-control {
   display: flex;
-  min-height: 32px;
+  min-height: 40px;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  min-width: 0;
   color: #514747;
   font-size: 12px;
   font-weight: 700;
@@ -611,28 +612,48 @@
   display: inline-flex;
   flex: none;
   align-items: center;
-  gap: 3px;
-  padding: 2px;
-  border: 1px solid #e8dfde;
-  border-radius: 9px;
-  background: #f7f4f3;
+  gap: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
 }
 
 .pos-headcount-stepper button {
+  position: relative;
   display: grid;
-  width: 26px;
-  height: 26px;
+  width: 40px;
+  height: 40px;
+  flex: 0 0 40px;
   place-items: center;
-  border: 1px solid #e8dfde;
-  border-radius: 6px;
-  background: #fff;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
   color: #514747;
+  touch-action: manipulation;
+}
+
+.pos-headcount-stepper button::before {
+  position: absolute;
+  width: 28px;
+  height: 28px;
+  border: 1px solid #e8dfde;
+  border-radius: 50%;
+  background: #fff;
+  content: "";
 }
 
 .pos-headcount-stepper button:not(:disabled):hover {
+  color: var(--pos-red);
+}
+
+.pos-headcount-stepper button:not(:disabled):hover::before {
   border-color: #c99a97;
   background: #fff8f7;
-  color: var(--pos-red);
+}
+
+.pos-headcount-stepper button:focus-visible {
+  outline: 2px solid var(--pos-red);
+  outline-offset: -2px;
 }
 
 .pos-headcount-stepper button:disabled {
@@ -640,6 +661,7 @@
 }
 
 .pos-headcount-stepper button svg {
+  position: relative;
   width: 12px;
   height: 12px;
 }
@@ -650,6 +672,37 @@
   font-size: 12px;
   font-weight: 800;
   text-align: center;
+}
+
+.pos-additional-guest-picker {
+  display: grid;
+  gap: 0;
+}
+
+.pos-additional-guest-charge {
+  margin-top: -4px;
+  color: #74696a;
+  font-size: 11px;
+  line-height: 1.2;
+  text-align: right;
+}
+
+.pos-add-guests-button {
+  min-height: 40px;
+  align-self: flex-start;
+  padding: 0 10px;
+  border: 1px solid #e8dfde;
+  border-radius: 7px;
+  background: #fff;
+  color: #514747;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.pos-add-guests-button:hover {
+  border-color: #c99a97;
+  background: #fff8f7;
+  color: var(--pos-red);
 }
 
 .pos-cart-lines {
@@ -1695,7 +1748,7 @@
   flex: 0 0 auto;
   gap: 6px;
 }
-.pos-headcount-stepper { gap: 2px; padding: 1px; }
+.pos-headcount-stepper { gap: 0; padding: 0; }
 .pos-headcount-stepper button {
   width: 40px;
   height: 40px;

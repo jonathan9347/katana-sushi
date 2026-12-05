@@ -112,6 +112,13 @@ api.interceptors.request.use((config) => {
 
   const token = localStorage.getItem("katana_token");
   config.baseURL = activeBaseUrl;
+  const method = config.method?.toUpperCase();
+  if (
+    ["POST", "PUT", "PATCH", "DELETE"].includes(method ?? "")
+    && (config.timeout ?? 10000) <= 10000
+  ) {
+    config.timeout = 30000;
+  }
 
   if (token) {
     config.headers.Authorization = `Bearer ${token}`;

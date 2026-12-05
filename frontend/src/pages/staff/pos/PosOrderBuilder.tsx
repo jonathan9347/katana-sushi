@@ -8,6 +8,7 @@ import { formatManilaDateTime } from "../../../lib/dateTime";
 import { shortRef } from "../../../lib/display";
 import type { CartItem, PosCartKey, PosProduct } from "./store";
 import { blurPosInputOnEnter } from "./posInputKeyboard";
+import CompactGuestPicker from "./CompactGuestPicker";
 import "./PosPage.css";
 
 type CustomerType = "new_customer" | "existing_table" | "pickup_customer";
@@ -28,6 +29,7 @@ type Props = {
   selectionContent?: ReactNode;
   actionInSelectionView?: boolean;
   cartSelectionStatus?: ReactNode;
+  takeoutLocked?: boolean;
   selectionSummary?: string | null;
   onOpenTableSession?: () => void;
   currentOrderPath?: string[];
@@ -41,6 +43,10 @@ type Props = {
   unlimitedPricePerPerson: number | null;
   activeUnlimitedPaxCount?: number | null;
   activeUnlimitedPricePerPerson?: number | null;
+  pendingUnlimitedRoundId?: string | null;
+  pendingUnlimitedRoundGuestCount?: number;
+  pendingUnlimitedRoundGuestUpdatePending?: boolean;
+  onPendingUnlimitedRoundGuestCountChange?: (guestCount: number) => void;
   unlimitedMenuScope: string | null;
   existingTableOrders?: Array<{
     id: string;
@@ -158,6 +164,10 @@ export default function PosOrderBuilder({
   unlimitedPricePerPerson,
   activeUnlimitedPaxCount = null,
   activeUnlimitedPricePerPerson = null,
+  pendingUnlimitedRoundId = null,
+  pendingUnlimitedRoundGuestCount = 0,
+  pendingUnlimitedRoundGuestUpdatePending = false,
+  onPendingUnlimitedRoundGuestCountChange,
   unlimitedMenuScope,
   existingTableOrders = [],
   products,
@@ -175,11 +185,13 @@ export default function PosOrderBuilder({
   actionDisabled,
   actionPending = false,
   actionSucceeded = false,
+  takeoutLocked = false,
   onAction
 }: Props) {
   const [menuSearch, setMenuSearch] = useState("");
   const [selectedCategory, setSelectedCategory] = useState("All");
   const [showAllUnlimitedMenuItems, setShowAllUnlimitedMenuItems] = useState(false);
+  const [showAdditionalGuestPicker, setShowAdditionalGuestPicker] = useState(false);
   const [showActionSuccess, setShowActionSuccess] = useState(false);
   const [productDrag, setProductDrag] = useState<ProductDrag | null>(null);
   const [cartDropActive, setCartDropActive] = useState(false);
@@ -271,6 +283,10 @@ export default function PosOrderBuilder({
     setShowAllUnlimitedMenuItems(false);
     setSelectedCategory("All");
   }, [orderType, unlimitedMenuScope]);
+
+  useEffect(() => {
+    setShowAdditionalGuestPicker(false);
+  }, [pendingUnlimitedRoundId]);
 
   function addProduct(product: PosProduct, diningOrderType?: CartItem["diningOrderType"]) {
     onAddItem(product, diningOrderType);
@@ -503,6 +519,7 @@ export default function PosOrderBuilder({
                 type="button"
                 className={`pos-customer-path${customerPath === path ? " is-active" : ""}`}
                 aria-pressed={customerPath === path}
+                disabled={takeoutLocked && path !== "takeout_walk_in"}
                 onClick={onSelect}
               >
                 <Icon aria-hidden="true" />
@@ -521,7 +538,7 @@ export default function PosOrderBuilder({
                   </span>
                 ))}
               </div>
-              <Button type="button" size="sm" variant="outline" onClick={onClearCurrentOrder}>Clear order</Button>
+              <Button type="button" size="sm" variant="outline" disabled={takeoutLocked} onClick={onClearCurrentOrder}>Clear order</Button>
             </div>
           )}
         </section>
@@ -621,7 +638,7 @@ export default function PosOrderBuilder({
                 const cartQuantity = items.filter((item) => item.product.id === product.id).reduce((sum, item) => sum + item.quantity, 0);
                 const availableStock = product.available_stock == null ? null : Math.floor(product.available_stock);
                 const isSoldOut = availableStock === 0;
-                const disabled = isPickup || product.is_available === false || isSoldOut
+                const disabled = takeoutLocked || isPickup || product.is_available === false || isSoldOut
                   || (availableStock !== null && cartQuantity >= availableStock);
                 const addedItemOrderType = getAddedItemOrderType(product, orderType, cartKey);
                 const useUnlimitedPrice = isDineIn && addedItemOrderType === "unlimited";
@@ -716,6 +733,7 @@ export default function PosOrderBuilder({
                   className="pos-cart-clear-action"
                   aria-label="Clear order"
                   title="Clear order"
+                  disabled={takeoutLocked}
                   onClick={onClearCurrentOrder}
                 >
                   <Trash2 aria-hidden="true" />
@@ -749,27 +767,52 @@ export default function PosOrderBuilder({
                   ))}
                 </div>
                 {orderType === "unlimited" && (
-                  <div className="pos-headcount-control">
-                    <span>Unlimited headcount</span>
-                    <span className="pos-headcount-stepper">
-                      <button
-                        type="button"
-                        aria-label="Decrease headcount"
-                        disabled={activeUnlimitedPaxCount !== null || headcount <= 1}
-                        onClick={() => onHeadcountChange(headcount - 1)}
-                      ><Minus /></button>
-                      <output
-                        aria-label="Unlimited headcount"
-                        aria-live="polite"
-                      >{headcount}</output>
-                      <button
-                        type="button"
-                        aria-label="Increase headcount"
-                        disabled={activeUnlimitedPaxCount !== null || headcount >= 100}
-                        onClick={() => onHeadcountChange(headcount + 1)}
-                      ><Plus /></button>
-                    </span>
-                  </div>
+                  <CompactGuestPicker
+                    label="Unlimited headcount"
+                    value={headcount}
+                    minimum={1}
+                    maximum={100}
+                    valueLabel="Unlimited headcount"
+                    decreaseLabel="Decrease headcount"
+                    increaseLabel="Increase headcount"
+                    disabled={activeUnlimitedPaxCount !== null}
+                    onChange={onHeadcountChange}
+                  />
+                )}
+              </div>
+            )}
+            {isDineIn && orderType === "unlimited" && pendingUnlimitedRoundId && (
+              <div className="pos-additional-guest-picker">
+                {showAdditionalGuestPicker ? (
+                  <>
+                    <CompactGuestPicker
+                      label="Additional guests (optional)"
+                      value={pendingUnlimitedRoundGuestCount}
+                      minimum={0}
+                      maximum={Math.max(
+                        0,
+                        100 - (activeUnlimitedPaxCount ?? headcount) + pendingUnlimitedRoundGuestCount
+                      )}
+                      valueLabel="Additional guest count"
+                      decreaseLabel="Decrease additional guests"
+                      increaseLabel="Increase additional guests"
+                      disabled={pendingUnlimitedRoundGuestUpdatePending}
+                      onChange={(value) => onPendingUnlimitedRoundGuestCountChange?.(value)}
+                    />
+                    <p className="pos-additional-guest-charge">
+                      {pendingUnlimitedRoundGuestCount > 0
+                        ? `${pendingUnlimitedRoundGuestCount} × ${money(packagePricePerPerson ?? 0)} extra charge`
+                        : "No extra charge"}
+                    </p>
+                  </>
+                ) : (
+                  <button
+                    className="pos-add-guests-button"
+                    type="button"
+                    onClick={() => setShowAdditionalGuestPicker(true)}
+                  >
+                    Add guests (optional)
+                  </button>
                 )}
               </div>
             )}
@@ -783,6 +826,7 @@ export default function PosOrderBuilder({
                   enterKeyHint="done"
                   placeholder="Customer name (optional)"
                   value={customerName}
+                  readOnly={takeoutLocked}
                   onChange={(event) => onCustomerNameChange(event.target.value)}
                   onKeyDown={blurPosInputOnEnter}
                 />
@@ -885,6 +929,7 @@ export default function PosOrderBuilder({
                         <button
                           type="button"
                           aria-label={item.quantity === 1 ? `Remove ${item.product.name}` : `Decrease ${item.product.name}${item.diningOrderType ? ` ${item.diningOrderType}` : ""}`}
+                          disabled={takeoutLocked}
                           onClick={() => onDecrementItem(item.product.id, item.diningOrderType)}
                         >
                           {item.quantity === 1 ? <Trash2 aria-hidden="true" /> : <Minus aria-hidden="true" />}
@@ -893,7 +938,7 @@ export default function PosOrderBuilder({
                         <button
                           type="button"
                           aria-label={`Increase ${item.product.name}${item.diningOrderType ? ` ${item.diningOrderType}` : ""}`}
-                          disabled={item.product.available_stock != null && items.filter((cartItem) => cartItem.product.id === item.product.id).reduce((sum, cartItem) => sum + cartItem.quantity, 0) >= item.product.available_stock}
+                          disabled={takeoutLocked || (item.product.available_stock != null && items.filter((cartItem) => cartItem.product.id === item.product.id).reduce((sum, cartItem) => sum + cartItem.quantity, 0) >= item.product.available_stock)}
                           onClick={() => onAddItem(item.product, item.diningOrderType)}
                         >
                           <Plus aria-hidden="true" />

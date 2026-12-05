@@ -187,7 +187,7 @@ test("keeps the main order action visible at cashier PC and tablet sizes", async
   for (const viewport of [{ width: 1920, height: 1080 }, { width: 800, height: 1024 }]) {
     await page.setViewportSize(viewport);
     const builder = page.getByRole("region", { name: "POS order builder" });
-    const primaryAction = builder.getByRole("button", { name: "Checkout", exact: true });
+    const primaryAction = builder.getByRole("button", { name: "Confirm and print", exact: true });
     await expect(primaryAction).toBeVisible();
     const bounds = await primaryAction.boundingBox();
     expect(bounds).not.toBeNull();

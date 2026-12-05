@@ -239,7 +239,7 @@ test("reprinting a committed order prints saved session totals without committin
   await finishReceiptPrint(page);
 });
 
-test("takeout prints the saved receipt after checkout finishes", async ({ page }) => {
+test("takeout prints its kitchen slip before checkout and the receipt after payment finishes", async ({ page }) => {
   let releaseCheckout = () => {};
   const checkoutGate = new Promise<void>((resolve) => {
     releaseCheckout = resolve;
@@ -258,6 +258,7 @@ test("takeout prints the saved receipt after checkout finishes", async ({ page }
         name: "California Roll",
         category: "Sushi",
         price: 100,
+        kitchen_station: "roll",
         is_available: true,
         available_stock: 5
       }] } });
@@ -283,9 +284,10 @@ test("takeout prints the saved receipt after checkout finishes", async ({ page }
       }
       checkoutStartedResolve();
       await checkoutGate;
+      const transactionNumber = String(body.transactionNumber);
       await route.fulfill({ status: 201, json: { transaction: {
         id: "transaction-1",
-        transaction_number: "POS-TAKEOUT-001",
+        transaction_number: transactionNumber,
         transaction_type: "takeout",
         subtotal: 100,
         tax: 0,
@@ -299,11 +301,6 @@ test("takeout prints the saved receipt after checkout finishes", async ({ page }
           unit_price: 100,
           total_price: 100,
           selling_product: { name: "California Roll", kitchen_station: "roll" }
-        }, {
-          quantity: 1,
-          unit_price: 50,
-          total_price: 50,
-          selling_product: { name: "Unassigned drink", kitchen_station: null }
         }]
       } } });
       return;
@@ -313,7 +310,15 @@ test("takeout prints the saved receipt after checkout finishes", async ({ page }
 
   await page.goto("/staff/pos");
   await page.getByRole("region", { name: "POS order builder" }).getByRole("button", { name: /California Roll Sushi/ }).click();
-  await page.getByRole("button", { name: "Checkout" }).click();
+  await page.getByRole("button", { name: "Confirm and print" }).click();
+  const orderSlipFrame = page.locator('iframe[data-receipt-print-frame="true"][title^="Order KTN-"]');
+  await expect(orderSlipFrame).toHaveCount(1);
+  const transactionNumber = (await orderSlipFrame.getAttribute("title"))?.replace("Order ", "");
+  const orderSlip = page.frameLocator('iframe[data-receipt-print-frame="true"][title^="Order KTN-"]');
+  await expect(orderSlip.locator(".kitchen-station-title")).toHaveText(["ROLL KITCHEN"]);
+  await expect(orderSlip.locator("body")).toContainText(transactionNumber ?? "");
+  await finishReceiptPrint(page);
+
   const payment = page.getByRole("dialog", { name: "Payment" });
   await payment.getByRole("button", { name: "Cash", exact: true }).click();
   await payment.getByLabel("Enter Amount Received").fill("150");
@@ -323,16 +328,11 @@ test("takeout prints the saved receipt after checkout finishes", async ({ page }
   await expect(page.locator('iframe[data-receipt-print-frame="true"]')).toHaveCount(0);
   releaseCheckout();
   await expect(page.locator("body")).toHaveAttribute("data-print-requested", "true");
-  await expect(page.locator('iframe[data-receipt-print-frame="true"]')).toHaveCount(2);
-  const orderSlipFrame = page.locator('iframe[data-receipt-print-frame="true"][title="Order POS-TAKEOUT-001"]');
-  await expect(orderSlipFrame).toHaveCount(1);
-  const orderSlip = page.frameLocator('iframe[data-receipt-print-frame="true"][title="Order POS-TAKEOUT-001"]');
-  await expect(orderSlip.locator(".kitchen-station-title")).toHaveText(["ROLL KITCHEN", "NO STATION SET"]);
-  await expect(page.getByRole("alert")).toContainText("no kitchen station");
+  await expect(page.locator('iframe[data-receipt-print-frame="true"]')).toHaveCount(1);
   const printFrame = page.locator('iframe[data-receipt-print-frame="true"]').last();
-  await expect(printFrame).toHaveAttribute("title", "Receipt POS-TAKEOUT-001");
-  const content = page.frameLocator('iframe[data-receipt-print-frame="true"][title="Receipt POS-TAKEOUT-001"]');
-  await expect(content.locator("body")).toContainText("POS-TAKEOUT-001");
+  await expect(printFrame).toHaveAttribute("title", `Receipt ${transactionNumber}`);
+  const content = page.frameLocator(`iframe[data-receipt-print-frame="true"][title="Receipt ${transactionNumber}"]`);
+  await expect(content.locator("body")).toContainText(transactionNumber ?? "");
   await expect(content.locator("body")).toContainText("PAID");
   await finishReceiptPrint(page);
 });

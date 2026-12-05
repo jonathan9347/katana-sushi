@@ -1,4 +1,5 @@
 import cookieParser from "cookie-parser";
+import compression from "compression";
 import cors from "cors";
 import express, { NextFunction, Request, Response } from "express";
 import helmet from "helmet";
@@ -14,7 +15,10 @@ import { NotificationService } from "./services/notification.service";
 import { emailService } from "./services/email.service";
 import { generateTransactionNumber } from "./utils/transactionNumber";
 import { jsonBodyParser } from "./lib/jsonBody";
+import { matchesTakeoutTransaction } from "./lib/takeoutIdempotency";
 import { kitchenStationSchema } from "./lib/productKitchenStation";
+import { getPickupCompletionTransactionNumber } from "./lib/pickupCompletion";
+import { createTtlCache } from "./lib/ttlCache";
 import paymentRoutes from "./routes/payment.routes";
 import { PaymentGatewayFactory } from "./services/payment/paymentGateway.factory";
 import { registerPaymentHooks, PayableBookingCheck, PaymentPurpose } from "./services/payment/paymentHooks";
@@ -123,6 +127,15 @@ initSupabase().catch((error) => {
 });
 
 const app = express();
+app.use(compression());
+const posProductsCache = createTtlCache<PosProductProjection[]>(30_000);
+app.use((req, res, next) => {
+  if (
+    (req.path === "/api" || req.path.startsWith("/api/"))
+    && ["POST", "PUT", "PATCH", "DELETE"].includes(req.method)
+  ) {
+    res.once("finish", () => posProductsCache.invalidate());
+  }
 app.set("json replacer", (_key: string, value: unknown) => {
   if (typeof value !== "bigint") return value;
   const numericValue = Number(value);
@@ -7716,7 +7729,7 @@ app.get("/api/analytics/product-insights", async (req, res, next) => {
       productId: string;
       name: string;
       category: string;
-      price: number;
+      price: number | string;
       totalQuantity: number;
       totalRevenue: number;
       recentQuantity: number;
@@ -8124,6 +8137,29 @@ type ProductStockSource = {
   }>;
 };
 
+type PosProductProjection = {
+  id: string;
+  name: string;
+  category: string;
+  kitchen_station: string | null;
+  price: number;
+  is_available: boolean;
+  is_included: boolean;
+  is_sold_a_la_carte: boolean;
+  cart_compatibility: {
+    a_la_carte: ReturnType<typeof getProductCartCompatibility>;
+    unlimited: ReturnType<typeof getProductCartCompatibility>;
+  };
+  image_url: string | null;
+  available_stock: number;
+};
+
+function getPosProductImageUrl(imageUrl: string | null) {
+  if (!imageUrl || /^data:/i.test(imageUrl)) return null;
+  if (imageUrl.length > 512 && /^[A-Za-z0-9+/]+={0,2}$/.test(imageUrl)) return null;
+  return imageUrl;
+}
+
 async function getAvailableProductStocks(
   products: ProductStockSource[],
   stockClient: Prisma.TransactionClient | typeof prisma = prisma
@@ -8351,6 +8387,132 @@ function takeoutOrderSummary(order: {
       total_price: item.total_price
     }))
   };
+}
+
+function formatPickupCompletionResult(
+  order: {
+    order_number: string;
+    status: string;
+    payment_plan: string;
+    payment_status: string;
+    ready_at: Date | null;
+    pickup_time: Date | null;
+    subtotal: number;
+    total: number;
+    items: Array<{
+      selling_product_id: string | null;
+      name_snapshot: string;
+      quantity: number;
+      unit_price: number;
+      total_price: number;
+      selling_product?: { kitchen_station: string | null } | null;
+    }>;
+  },
+  transaction: {
+    id: string;
+    transaction_number: string;
+    customer_name: string | null;
+    transaction_type: string;
+    subtotal: number;
+    tax: number;
+    discount_amount: number;
+    discount_base_snapshot: number | null;
+    discount_rate_snapshot: number | null;
+    guest_count: number;
+    discount_guest_count: number;
+    total: number;
+    payment_method: string;
+    cash_received: number | null;
+    change_due: number | null;
+    created_at: Date;
+    items: Array<{
+      selling_product_id: string;
+      quantity: number;
+      unit_price: number;
+      total_price: number;
+    }>;
+  }
+) {
+  if (order.status !== "released" || order.payment_status !== "paid" || transaction.transaction_type !== "takeout") {
+    throw new InventoryError("The completed pickup transaction does not match its order.", "PICKUP_REPLAY_MISMATCH", 409);
+  }
+
+  const expectedItems = order.items
+    .filter((item) => item.selling_product_id)
+    .map((item) => `${item.selling_product_id}:${item.quantity}:${Number(item.unit_price).toFixed(2)}:${Number(item.total_price).toFixed(2)}`)
+    .sort();
+  const savedItems = transaction.items
+    .map((item) => `${item.selling_product_id}:${item.quantity}:${Number(item.unit_price).toFixed(2)}:${Number(item.total_price).toFixed(2)}`)
+    .sort();
+  if (
+    expectedItems.length !== savedItems.length
+    || expectedItems.some((item, index) => item !== savedItems[index])
+  ) {
+    throw new InventoryError("The completed pickup transaction does not match its order.", "PICKUP_REPLAY_MISMATCH", 409);
+  }
+
+  return {
+    order: takeoutOrderSummary(order),
+    transaction: {
+      id: transaction.id,
+      transaction_number: transaction.transaction_number,
+      customer_name: transaction.customer_name,
+      transaction_type: transaction.transaction_type,
+      subtotal: Number(transaction.subtotal),
+      tax: Number(transaction.tax),
+      discount_amount: Number(transaction.discount_amount),
+      discount_base_snapshot: transaction.discount_base_snapshot === null ? null : Number(transaction.discount_base_snapshot),
+      discount_rate_snapshot: transaction.discount_rate_snapshot === null ? null : Number(transaction.discount_rate_snapshot),
+      guest_count: transaction.guest_count,
+      discount_guest_count: transaction.discount_guest_count,
+      total: Number(transaction.total),
+      payment_method: transaction.payment_method,
+      cash_received: transaction.cash_received === null ? null : Number(transaction.cash_received),
+      change_due: transaction.change_due === null ? null : Number(transaction.change_due),
+      created_at: transaction.created_at,
+      items: order.items.map((item) => ({
+        quantity: item.quantity,
+        unit_price: Number(item.unit_price),
+        total_price: Number(item.total_price),
+        selling_product: {
+          name: item.name_snapshot,
+          kitchen_station: item.selling_product?.kitchen_station ?? null
+        }
+      }))
+    }
+  };
+}
+
+async function findPickupCompletionReplay(
+  client: Prisma.TransactionClient | typeof prisma,
+  orderNumber: string
+) {
+  const [order, transaction] = await Promise.all([
+    client.takeoutOrder.findUnique({
+      where: { order_number: orderNumber },
+      include: {
+        items: {
+          orderBy: { created_at: "asc" },
+          include: { selling_product: { select: { kitchen_station: true } } }
+        }
+      }
+    }),
+    client.posTransaction.findUnique({
+      where: { transaction_number: getPickupCompletionTransactionNumber(orderNumber) },
+      include: {
+        items: {
+          select: {
+            selling_product_id: true,
+            quantity: true,
+            unit_price: true,
+            total_price: true
+          }
+        }
+      }
+    })
+  ]);
+  if (!order || order.status !== "released" || order.payment_status !== "paid" || !transaction) return null;
+  return formatPickupCompletionResult(order, transaction);
 }
 
 const takeoutOrderBodySchema = z.object({
@@ -8755,6 +8917,20 @@ app.get("/api/pos/pickup-orders", async (req, res, next) => {
   }
 });
 
+app.get("/api/pos/pickup-orders/:orderNumber/completion", async (req, res, next) => {
+  try {
+    if (!requireRole(req, res, ["admin", "cashier"])) return;
+    const orderNumber = z.string().min(1).parse(req.params.orderNumber);
+    const result = await findPickupCompletionReplay(prisma, orderNumber);
+    if (!result) {
+      return res.status(404).json({ message: "Completed pickup transaction not found." });
+    }
+    return res.json(result);
+  } catch (error) {
+    return next(error);
+  }
+});
+
 app.post("/api/pos/pickup-orders/:orderNumber/complete", async (req, res, next) => {
   try {
     const user = requireRole(req, res, ["admin", "cashier"]);
@@ -8765,7 +8941,6 @@ app.post("/api/pos/pickup-orders/:orderNumber/complete", async (req, res, next) 
       ...posDiscountFields
     }).strict().superRefine(validatePosDiscountFields).parse(req.body);
     const orderNumber = z.string().min(1).parse(req.params.orderNumber);
-    const transactionNumber = await createUniqueTransactionNumber();
     const order = await prisma.$transaction(async (tx) => {
       await tx.$queryRaw<Array<{ id: string }>>`
         SELECT id FROM takeout_orders WHERE order_number = ${orderNumber} FOR UPDATE
@@ -8783,6 +8958,29 @@ app.post("/api/pos/pickup-orders/:orderNumber/complete", async (req, res, next) 
       if (!current) {
         throw new InventoryError("Pickup order not found.", "ORDER_NOT_FOUND", 404);
       }
+      if (current.status === "released") {
+        const existingTransaction = await tx.posTransaction.findUnique({
+          where: { transaction_number: getPickupCompletionTransactionNumber(orderNumber) },
+          include: {
+            items: {
+              select: {
+                selling_product_id: true,
+                quantity: true,
+                unit_price: true,
+                total_price: true
+              }
+            }
+          }
+        });
+        if (existingTransaction) {
+          return { replay: formatPickupCompletionResult(current, existingTransaction) };
+        }
+        throw new InventoryError(
+          "This pickup was completed before replay protection was available. Do not retry payment; contact a manager.",
+          "PICKUP_COMPLETION_NOT_REPLAYABLE",
+          409
+        );
+      }
       if (!["preparing", "ready"].includes(current.status)) {
         throw new InventoryError(
           `Only preparing or ready pickup orders can be completed in the POS. Current status: ${current.status}.`,
@@ -8794,6 +8992,7 @@ app.post("/api/pos/pickup-orders/:orderNumber/complete", async (req, res, next) 
       if (current.ingredient_locks.length === 0) {
         throw new InventoryError("Pickup stock must be reserved by staff approval before checkout.", "STOCK_NOT_RESERVED", 409);
       }
+      const transactionNumber = getPickupCompletionTransactionNumber(orderNumber);
 
       const alreadyPaid = current.payment_status === "paid";
       if (alreadyPaid && (
@@ -8938,6 +9137,16 @@ app.post("/api/pos/pickup-orders/:orderNumber/complete", async (req, res, next) 
               total_price: item.total_price
             }))
           }
+        },
+        include: {
+          items: {
+            select: {
+              selling_product_id: true,
+              quantity: true,
+              unit_price: true,
+              total_price: true
+            }
+          }
         }
       });
 
@@ -8952,43 +9161,20 @@ app.post("/api/pos/pickup-orders/:orderNumber/complete", async (req, res, next) 
           } : {}),
           released_at: new Date()
         },
-        include: { items: { orderBy: { created_at: "asc" } } }
-      });
-      return {
-        order: updatedOrder,
-        transaction: {
-          id: transaction.id,
-          transaction_number: transaction.transaction_number,
-          customer_name: transaction.customer_name,
-          transaction_type: transaction.transaction_type,
-          subtotal: Number(transaction.subtotal),
-          tax: Number(transaction.tax),
-          discount_amount: Number(transaction.discount_amount),
-          discount_base_snapshot: transaction.discount_base_snapshot === null ? null : Number(transaction.discount_base_snapshot),
-          discount_rate_snapshot: transaction.discount_rate_snapshot === null ? null : Number(transaction.discount_rate_snapshot),
-          guest_count: transaction.guest_count,
-          discount_guest_count: transaction.discount_guest_count,
-          total: Number(transaction.total),
-          payment_method: transaction.payment_method,
-          cash_received: transaction.cash_received === null ? null : Number(transaction.cash_received),
-          change_due: transaction.change_due === null ? null : Number(transaction.change_due),
-          created_at: transaction.created_at,
-          items: current.items.map((item) => ({
-            quantity: item.quantity,
-            unit_price: Number(item.unit_price),
-            total_price: Number(item.total_price),
-            selling_product: {
-              name: item.name_snapshot,
-              kitchen_station: item.selling_product?.kitchen_station ?? null
-            }
-          }))
+        include: {
+          items: {
+            orderBy: { created_at: "asc" },
+            include: { selling_product: { select: { kitchen_station: true } } }
+          }
         }
-      };
+      });
+      return { order: updatedOrder, transaction };
     }, { maxWait: 10_000, timeout: 30_000 });
     if ("preview" in order) {
       return res.json(order.preview);
     }
-    return res.json({ order: takeoutOrderSummary(order.order), transaction: order.transaction });
+    if ("replay" in order) return res.json(order.replay);
+    return res.json(formatPickupCompletionResult(order.order, order.transaction));
   } catch (error) {
     if (error instanceof z.ZodError) {
       return res.status(400).json({ message: error.errors[0]?.message ?? "Invalid pickup completion." });
@@ -9286,13 +9472,82 @@ app.post("/api/reservations/dine-in/availability", async (req, res, next) => {
   }
 });
 
+async function getCachedPosProducts() {
+  return posProductsCache.getOrLoad(async () => {
+      const rows = await prisma.sellingProduct.findMany({
+        where: { is_deleted: false },
+        orderBy: [{ category: "asc" }, { name: "asc" }],
+        select: {
+          id: true,
+          name: true,
+          category: true,
+          kitchen_station: true,
+          price: true,
+          is_available: true,
+          is_sold_a_la_carte: true,
+          image_url: true,
+          unlimited_included_products: { select: { is_included: true } },
+          recipes: {
+            select: {
+              recipe_ingredients: {
+                select: {
+                  quantity_per_yield: true,
+                  unit: true,
+                  raw_material: {
+                    select: { id: true, unit: true, current_stock: true }
+                  }
+                },
+                orderBy: { raw_material: { name: "asc" } }
+              }
+            }
+          }
+        }
+      });
+      const availableStockByProduct = await getAvailableProductStocks(rows);
+
+      return rows.map((product) => {
+        const isIncluded = product.unlimited_included_products[0]?.is_included ?? false;
+        return {
+          id: product.id,
+          name: product.name,
+          category: product.category,
+          kitchen_station: product.kitchen_station,
+          price: Number(product.price),
+          is_available: product.is_available,
+          is_included: isIncluded,
+          is_sold_a_la_carte: product.is_sold_a_la_carte,
+          cart_compatibility: {
+            a_la_carte: getProductCartCompatibility({
+              name: product.name,
+              category: product.category,
+              is_included: isIncluded,
+              is_sold_a_la_carte: product.is_sold_a_la_carte
+            }, "a_la_carte"),
+            unlimited: getProductCartCompatibility({
+              name: product.name,
+              category: product.category,
+              is_included: isIncluded,
+              is_sold_a_la_carte: product.is_sold_a_la_carte
+            }, "unlimited")
+          },
+          image_url: getPosProductImageUrl(product.image_url),
+          available_stock: availableStockByProduct.get(product) ?? 0
+        };
+      });
+  });
+}
+
 app.get("/api/products", async (_req, res, next) => {
   try {
-    // Lightweight product list for unauthenticated customer requests
+    // POS uses a cached projection; the default products contract remains unchanged.
     const requestingUser = getUserFromRequest(_req);
+    if (requestingUser && _req.query.projection === "pos") {
+      if (!requireRole(_req, res, ["admin", "cashier"])) return;
+      return res.json({ products: await getCachedPosProducts() });
+    }
 
+    // Lightweight product list for unauthenticated customer requests
     if (!requestingUser) {
-      await ensureBeverageStockMaterials();
       const products = await prisma.sellingProduct.findMany({
         where: { is_deleted: false },
         orderBy: [{ category: "asc" }, { name: "asc" }],
@@ -9335,7 +9590,6 @@ app.get("/api/products", async (_req, res, next) => {
     }
 
     // Authenticated/staff requests: include recipes for inventory management
-    await ensureBeverageStockMaterials();
     const products = await prisma.sellingProduct.findMany({
       where: { is_deleted: false },
       orderBy: [{ category: "asc" }, { name: "asc" }],
@@ -9986,6 +10240,7 @@ app.post("/api/pos/transaction", async (req, res, next) => {
     const body = z
       .object({
         customerName: z.string().optional(),
+        transactionNumber: z.string().trim().min(1).max(64).optional(),
         transactionType: z.enum(["dine_in", "takeout", "unlimited"]),
         paymentMethod: z.enum(["cash", "gcash", "bank_transfer"]),
         cashReceived: z.coerce.number().nonnegative().optional(),
@@ -10067,8 +10322,54 @@ app.post("/api/pos/transaction", async (req, res, next) => {
       return res.status(400).json({ message: "Cash received must be at least the total amount" });
     }
 
-    const transactionNumber = await createUniqueTransactionNumber();
-    const transaction = await prisma.$transaction(async (tx) => {
+    const transactionNumber = body.transactionNumber ?? await createUniqueTransactionNumber();
+    const expectedTransaction = {
+      transactionType: body.transactionType,
+      customerName: body.customerName || null,
+      paymentMethod: body.paymentMethod,
+      subtotal,
+      tax,
+      discountAmount,
+      discountBase: discount.discountBase,
+      discountRate: discount.discountRate,
+      guestCount: discount.guestCount,
+      discountGuestCount: discount.seniorPwdCount,
+      total,
+      cashReceived: body.paymentMethod === "cash" ? body.cashReceived ?? 0 : null,
+      changeDue: body.paymentMethod === "cash"
+        ? Number(((body.cashReceived ?? 0) - total).toFixed(2))
+        : null,
+      items: body.items.map((item) => {
+        const product = productsById.get(item.productId);
+        return {
+          productId: item.productId,
+          quantity: item.quantity,
+          unitPrice: Number(item.unitPrice ?? Number(product?.price ?? 0))
+        };
+      })
+    };
+    const findExistingTransaction = () => prisma.posTransaction.findUnique({
+      where: { transaction_number: transactionNumber },
+      include: {
+        cashier: { select: { id: true, name: true, email: true } },
+        items: { include: { selling_product: true } }
+      }
+    });
+    const matchesExistingTransaction = (
+      existing: NonNullable<Awaited<ReturnType<typeof findExistingTransaction>>>
+    ) => matchesTakeoutTransaction(existing, expectedTransaction);
+
+    if (body.transactionNumber) {
+      const existing = await findExistingTransaction();
+      if (existing) {
+        if (matchesExistingTransaction(existing)) {
+          return res.status(200).json({ transaction: existing, replayed: true });
+        }
+        return res.status(409).json({ message: "This takeout reference was already used for a different order." });
+      }
+    }
+
+    const createTransaction = () => prisma.$transaction(async (tx) => {
       const deductionsByMaterialId = new Map<string, {
         materialName: string;
         unit: string;
@@ -10189,6 +10490,22 @@ app.post("/api/pos/transaction", async (req, res, next) => {
         }
       });
     }, { maxWait: 10_000, timeout: 30_000 });
+
+    let transaction: Awaited<ReturnType<typeof createTransaction>>;
+    try {
+      transaction = await createTransaction();
+    } catch (error) {
+      if (body.transactionNumber && error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
+        const existing = await findExistingTransaction();
+        if (existing) {
+          if (matchesExistingTransaction(existing)) {
+            return res.status(200).json({ transaction: existing, replayed: true });
+          }
+          return res.status(409).json({ message: "This takeout reference was already used for a different order." });
+        }
+      }
+      throw error;
+    }
 
     return res.status(201).json({ transaction });
   } catch (error) {
@@ -10659,6 +10976,27 @@ app.get("/api/pos/transactions/summary", async (req, res, next) => {
     });
 
     return res.json(summary.summary);
+  } catch (error) {
+    return next(error);
+  }
+});
+
+app.get("/api/pos/transactions/by-number/:number", async (req, res, next) => {
+  try {
+    if (!requireRole(req, res, ["admin", "cashier"])) return;
+    const number = z.string().min(1).max(64).parse(req.params.number);
+    const transaction = await prisma.posTransaction.findUnique({
+      where: { transaction_number: number },
+      include: {
+        cashier: { select: { id: true, name: true, email: true } },
+        items: { include: { selling_product: true } },
+        charges: true
+      }
+    });
+    if (!transaction) {
+      return res.status(404).json({ message: "Transaction not found" });
+    }
+    return res.json({ transaction });
   } catch (error) {
     return next(error);
   }
@@ -11674,5 +12012,7 @@ app.use((error: Error, _req: Request, res: Response, _next: NextFunction) => {
 
   res.status(500).json({ message: "Internal server error" });
 });
+
+export { ensureBeverageStockMaterials };
 
 export default app;

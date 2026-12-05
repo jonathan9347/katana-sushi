@@ -75,6 +75,7 @@ export default function UnlimitedSession({ sessionId, onExit }: UnlimitedSession
       setCart({});
       queryClient.invalidateQueries({ queryKey: ["pos", "unlimited", sessionId] });
       queryClient.invalidateQueries({ queryKey: ["inventory"] });
+      queryClient.invalidateQueries({ queryKey: ["products"] });
       queryClient.invalidateQueries({ queryKey: ["pos", "transactions"] });
       toast("Round submitted.");
     },
@@ -89,6 +90,7 @@ export default function UnlimitedSession({ sessionId, onExit }: UnlimitedSession
       queryClient.invalidateQueries({ queryKey: ["pos", "unlimited", sessionId] });
       queryClient.invalidateQueries({ queryKey: ["pos", "transactions"] });
       queryClient.invalidateQueries({ queryKey: ["tables"] });
+      queryClient.invalidateQueries({ queryKey: ["products"] });
       toast("Unlimited session completed.");
       onExit();
     },

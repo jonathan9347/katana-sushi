@@ -164,6 +164,7 @@ export default function PosHistory() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["pos", "transactions"] });
       queryClient.invalidateQueries({ queryKey: ["inventory"] });
+      queryClient.invalidateQueries({ queryKey: ["products"] });
       setSelectedTransaction(null);
       toast("Transaction refunded.");
     },

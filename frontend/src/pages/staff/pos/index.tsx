@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
-import { Banknote, Landmark, LoaderCircle, Minus, Plus, Printer, Smartphone } from "lucide-react";
+import { Banknote, Landmark, LoaderCircle, Printer, Smartphone } from "lucide-react";
 import PaymentModal, { SeniorPwdDiscountFields } from "./PaymentModal";
-import { PosCartKey, PosProduct, usePosCart } from "./store";
+import { PosCartKey, PosProduct, usePosCart, type CartItem } from "./store";
 import { api } from "../../../lib/api";
+import { getApiErrorMessage } from "../../../lib/errors";
+import { retryIdempotentUpdate, runIdempotentRequest } from "../../../lib/safeApiRequest";
 import { defaultSystemSettings, fetchSystemSettings, type SystemSettings } from "../../../lib/systemSettings";
 import { useToast } from "../../../hooks/useToast";
 import { formatDateTime, shortRef } from "../../../lib/display";
@@ -22,6 +24,7 @@ import { printPlainLines, printReceiptDocument } from "./printLayout";
 import UnlimitedTimer from "../../../components/pos/UnlimitedTimer";
 import PosOrderBuilder from "./PosOrderBuilder";
 import PosHeader from "./PosHeader";
+import { usePosProductsQuery } from "./posQueries";
 import NewCustomerFlowModal, {
   type NewCustomerPickupOrder,
   type NewCustomerReservation,
@@ -135,6 +138,18 @@ type DiningCheckoutPreview = {
   total: number;
 };
 
+function billOutPreviewQueryKey(sessionId: string, guestCount: number, seniorPwdCount: number) {
+  return ["pos", "dining", "checkout-preview", sessionId, String(guestCount), String(seniorPwdCount)] as const;
+}
+
+async function fetchBillOutPreview(sessionId: string, guestCount: number, seniorPwdCount: number) {
+  const response = await api.get<DiningCheckoutPreview>(
+    `/api/pos/dining/sessions/${sessionId}/checkout-preview`,
+    { params: { guestCount, seniorPwdCount } }
+  );
+  return response.data;
+}
+
 type BillPrintSnapshot = {
   guestCount: number;
   seniorPwdCount: number;
@@ -201,16 +216,103 @@ function transactionOrderSlip(transaction: PosTransaction): CommittedDiningOrder
   };
 }
 
-function getApiErrorMessage(error: unknown, fallback: string) {
-  if (typeof error === "object" && error && "response" in error) {
-    const response = (error as { response?: { data?: { message?: string } } }).response;
-    return response?.data?.message ?? fallback;
-  }
+const TAKEOUT_PENDING_CHECKOUT_STORAGE_KEY = "katana_pos_pending_takeout_checkout";
 
-  return fallback;
+type PendingTakeoutCheckout = {
+  transactionNumber: string;
+  customerName: string;
+  createdAt: string;
+  items: CartItem[];
+  slipsPrinted: boolean;
+};
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+function isStoredCartItem(value: unknown): value is CartItem {
+  if (!isRecord(value) || !isRecord(value.product)) return false;
+  const product = value.product;
+  const station = product.kitchen_station;
+  return typeof product.id === "string"
+    && typeof product.name === "string"
+    && typeof product.category === "string"
+    && (typeof product.price === "number" || typeof product.price === "string")
+    && Number.isFinite(Number(product.price))
+    && (station === undefined || station === null || station === "hot" || station === "roll")
+    && Number.isInteger(value.quantity)
+    && Number(value.quantity) > 0
+    && (value.diningOrderType === undefined || value.diningOrderType === "ala_carte" || value.diningOrderType === "unlimited");
+}
+
+function readPendingTakeoutCheckout(): { order: PendingTakeoutCheckout | null; error: string | null } {
+  try {
+    const stored = localStorage.getItem(TAKEOUT_PENDING_CHECKOUT_STORAGE_KEY);
+    if (!stored) return { order: null, error: null };
+    const value: unknown = JSON.parse(stored);
+    if (
+      !isRecord(value)
+      || typeof value.transactionNumber !== "string"
+      || typeof value.customerName !== "string"
+      || typeof value.createdAt !== "string"
+      || !Number.isFinite(Date.parse(value.createdAt))
+      || typeof value.slipsPrinted !== "boolean"
+      || !Array.isArray(value.items)
+      || !value.items.every(isStoredCartItem)
+    ) {
+      return { order: null, error: "A saved takeout checkout could not be restored. Do not clear browser data; contact a manager." };
+    }
+
+    return {
+      order: {
+        transactionNumber: value.transactionNumber,
+        customerName: value.customerName,
+        createdAt: value.createdAt,
+        items: value.items,
+        slipsPrinted: value.slipsPrinted
+      },
+      error: null
+    };
+  } catch (error) {
+    console.error("Unable to restore the saved takeout checkout", error);
+    return { order: null, error: "A saved takeout checkout could not be restored. Do not clear browser data; contact a manager." };
+  }
+}
+
+function createTakeoutTransactionNumber() {
+  const date = new Date().toISOString().slice(0, 10).replace(/-/g, "");
+  return `KTN-${date}-${crypto.randomUUID().replace(/-/g, "").toUpperCase()}`;
+}
+
+function pendingTakeoutOrderSlip(pending: PendingTakeoutCheckout): CommittedDiningOrder {
+  return {
+    id: pending.transactionNumber,
+    dining_session_id: "",
+    order_number: pending.transactionNumber,
+    table_number_snapshot: null,
+    customer_name: pending.customerName || null,
+    created_at: pending.createdAt,
+    items: pending.items.map((item, index) => {
+      const unitPrice = Number(item.product.price);
+      return {
+        id: `${pending.transactionNumber}-item-${index + 1}`,
+        name_snapshot: item.product.name,
+        quantity: item.quantity,
+        unit_price: unitPrice,
+        total_price: Number((unitPrice * item.quantity).toFixed(2)),
+        selling_product: { kitchen_station: item.product.kitchen_station ?? null }
+      };
+    })
+  };
 }
 
 export default function PosPage() {
+  const [takeoutRestore] = useState(readPendingTakeoutCheckout);
+  const [pendingTakeoutOrder, setPendingTakeoutOrder] = useState<PendingTakeoutCheckout | null>(takeoutRestore.order);
+  const [takeoutPrintPending, setTakeoutPrintPending] = useState(false);
+  const [takeoutRestoreError] = useState(takeoutRestore.error);
+  const takeoutPrintInFlight = useRef(false);
+  const takeoutCartRestored = useRef(false);
   const [customerType, setCustomerType] = useState<"new_customer" | "existing_table" | "pickup_customer">("new_customer");
   const [customerService, setCustomerService] = useState<"dine_in" | "takeout">("takeout");
   const [dineInEntryType, setDineInEntryType] = useState<"walk_in" | "reservation">("walk_in");
@@ -236,7 +338,7 @@ export default function PosPage() {
     Array<{ tableId: string; tableNumber: number; capacity: number }>
   >([]);
   const [selectedDiningSessionId, setSelectedDiningSessionId] = useState("");
-  const [customerName, setCustomerName] = useState("");
+  const [customerName, setCustomerName] = useState(() => takeoutRestore.order?.customerName ?? "");
   const [selectedPickupOrder, setSelectedPickupOrder] = useState<PickupOrder | null>(null);
   const [lastPickupReceipt, setLastPickupReceipt] = useState<PickupReceiptTransaction | null>(null);
   const [lastCommittedOrderId, setLastCommittedOrderId] = useState(
@@ -245,9 +347,9 @@ export default function PosPage() {
   const [paymentOpen, setPaymentOpen] = useState(false);
   const [tableSessionOpen, setTableSessionOpen] = useState(false);
   const [returnToTableBoardAfterSessionClose, setReturnToTableBoardAfterSessionClose] = useState(false);
-  const [addingRoundGuests, setAddingRoundGuests] = useState(false);
-  const [additionalGuestCount, setAdditionalGuestCount] = useState(0);
   const [pendingUnlimitedRoundId, setPendingUnlimitedRoundId] = useState<string | null>(null);
+  const [pendingUnlimitedRoundSessionId, setPendingUnlimitedRoundSessionId] = useState<string | null>(null);
+  const [pendingUnlimitedRoundGuestCount, setPendingUnlimitedRoundGuestCount] = useState(0);
   const [pendingUnlimitedRoundMetadata, setPendingUnlimitedRoundMetadata] = useState<{
     id: string;
     round_number: number;
@@ -255,6 +357,7 @@ export default function PosPage() {
   } | null>(null);
   const [billOutOpen, setBillOutOpen] = useState(false);
   const [billOutStep, setBillOutStep] = useState<"bill" | "payment">("bill");
+  const [billPrintPending, setBillPrintPending] = useState(false);
   const [billOutGuestCount, setBillOutGuestCount] = useState("1");
   const [billOutSeniorPwdCount, setBillOutSeniorPwdCount] = useState("0");
   const [billOutPaymentMethod, setBillOutPaymentMethod] = useState<"cash" | "gcash" | "bank_transfer">("cash");
@@ -274,6 +377,7 @@ export default function PosPage() {
   const decrementItemFrom = usePosCart((state) => state.decrementItemFrom);
   const removeItemFrom = usePosCart((state) => state.removeItemFrom);
   const selectCart = usePosCart((state) => state.selectCart);
+  const setItemsFor = usePosCart((state) => state.setItemsFor);
   const setDineOrderType = usePosCart((state) => state.setDineOrderType);
   const setDineHeadcount = usePosCart((state) => state.setDineHeadcount);
   const draftKeys = usePosCart((state) => state.draftKeys);
@@ -281,15 +385,21 @@ export default function PosPage() {
   const queryClient = useQueryClient();
   const { toast } = useToast();
 
-  const productsQuery = useQuery({
-    queryKey: ["products"],
-    queryFn: async () => {
-      const response = await api.get<{ products: PosProduct[] }>("/api/products");
-      return response.data.products;
-    },
-    refetchInterval: 15_000,
-    enabled: allowed
-  });
+  useEffect(() => {
+    if (takeoutRestoreError) console.error(takeoutRestoreError);
+  }, [takeoutRestoreError]);
+
+  useEffect(() => {
+    if (!pendingTakeoutOrder || takeoutCartRestored.current) return;
+    takeoutCartRestored.current = true;
+    setItemsFor("takeout", pendingTakeoutOrder.items);
+    setCustomerName(pendingTakeoutOrder.customerName);
+    setCustomerService("takeout");
+    setCustomerType("new_customer");
+    setCurrentOrderPath(["Take-out", "Walk-in"]);
+  }, [pendingTakeoutOrder, setItemsFor]);
+
+  const productsQuery = usePosProductsQuery(allowed);
 
   const lastCommittedOrderQuery = useQuery({
     queryKey: ["pos", "dining", "committed-order", lastCommittedOrderId],
@@ -304,11 +414,14 @@ export default function PosPage() {
     retry: 1
   });
 
+  const diningPollingPaused = tableSessionOpen || billOutOpen || paymentOpen || newCustomerFlowOpen;
   const diningSessionsQuery = useQuery({
     queryKey: ["pos", "dining", "sessions"],
     queryFn: async () => (await api.get<{ sessions: PosDiningSession[] }>("/api/pos/dining/sessions")).data.sessions,
     enabled: allowed && Boolean(selectedDiningSessionId || lastCommittedOrderQuery.data?.dining_session_id),
-    refetchInterval: 10_000
+    refetchInterval: diningPollingPaused ? false : 12_000,
+    refetchIntervalInBackground: false,
+    refetchOnWindowFocus: false
   });
 
   const systemSettingsQuery = useQuery({
@@ -347,6 +460,13 @@ export default function PosPage() {
     : null;
   const activeUnlimitedSession = activeSession?.unlimited_sessions.find((session) => session.status === "active") ?? null;
   const latestCompletedUnlimitedSession = activeSession?.unlimited_sessions.find((session) => session.status === "completed") ?? null;
+  const defaultBillOutGuestCount = Math.max(
+    activeSession?.guests.length ?? 0,
+    activeUnlimitedSession?.pax_count ?? 0,
+    latestCompletedUnlimitedSession?.pax_count ?? 0,
+    headcount,
+    1
+  );
   const hasCommittedTableOrders = activeSession?.orders.some((order) =>
     order.status === "committed" || order.status === "released"
   ) ?? false;
@@ -434,6 +554,15 @@ export default function PosPage() {
     decrementItemFrom(cartKey, productId, diningOrderType);
   }
 
+  function savePendingTakeoutCheckout(order: PendingTakeoutCheckout | null) {
+    if (order) {
+      localStorage.setItem(TAKEOUT_PENDING_CHECKOUT_STORAGE_KEY, JSON.stringify(order));
+    } else {
+      localStorage.removeItem(TAKEOUT_PENDING_CHECKOUT_STORAGE_KEY);
+    }
+    setPendingTakeoutOrder(order);
+  }
+
   const checkoutMutation = useMutation({
     mutationFn: async (input: {
       paymentMethod: "cash" | "gcash" | "bank_transfer";
@@ -441,13 +570,19 @@ export default function PosPage() {
       applyDiscount: boolean;
       guestCount: number;
       seniorPwdCount: number;
+      transactionNumber?: string;
     }) => {
       console.debug("Checkout submit", {
         itemCount: takeoutItems.length,
         hasToken: Boolean(localStorage.getItem("katana_token"))
       });
-      const response = await api.post<{ transaction: PosTransaction }>("/api/pos/transaction", {
+      const transactionNumber = input.transactionNumber;
+      if (!transactionNumber) {
+        throw new Error("The takeout payment reference is missing. Reopen checkout before trying again.");
+      }
+      const requestBody = {
         customerName,
+        transactionNumber,
         transactionType: "takeout",
         paymentMethod: input.paymentMethod,
         cashReceived: input.cashReceived,
@@ -459,36 +594,23 @@ export default function PosPage() {
           quantity: item.quantity,
           unitPrice: Number(item.product.price)
         }))
-      });
-
-      return response.data.transaction;
+      };
+      return runIdempotentRequest(
+        async () => (await api.post<{ transaction: PosTransaction }>("/api/pos/transaction", requestBody)).data.transaction,
+        async () => (await api.get<{ transaction: PosTransaction }>(
+          `/api/pos/transactions/by-number/${encodeURIComponent(transactionNumber)}`
+        )).data.transaction,
+        "takeout payment"
+      );
     },
     onSuccess: (transaction) => {
       toast("Payment completed.");
-      const orderSlipStarted = printDiningOrderSlip(transactionOrderSlip(transaction), false, {
-        cashierName: currentCashierName(),
-        orderType: "TAKEOUT",
-        customerName: transaction.customer_name,
-        paperSize: systemSettings.receipt_paper_size,
-        onError: (error) => {
-          console.error("Takeout order slip printing failed", error);
-          toast("Payment completed, but the order slip could not be printed.", "error");
-        },
-        onUnassignedStation: (itemCount) => toast(
-          `${itemCount} item${itemCount === 1 ? "" : "s"} ${itemCount === 1 ? "has" : "have"} no kitchen station. Set the station in Menu products.`,
-          "warning"
-        ),
-        onAfterPrint: (slipCount) => toast(
-          slipCount === 1 ? "Order slip printed" : `${slipCount} order slips printed`
-        )
-      });
-      if (!orderSlipStarted) toast("The takeout order slip is already being printed.", "error");
       printReceipt(transaction, systemSettings, (error) => {
         console.error("Takeout receipt printing failed", error);
         toast("Payment completed, but the receipt could not be printed. Check the printer and retry from transaction history.", "error");
       });
       setPaymentOpen(false);
-      clearCurrentOrderPath();
+      clearCurrentOrderPath(true);
       queryClient.invalidateQueries({ queryKey: ["inventory"] });
       queryClient.invalidateQueries({ queryKey: ["products"] });
       queryClient.invalidateQueries({ queryKey: ["pos", "transactions"] });
@@ -537,13 +659,13 @@ export default function PosPage() {
       });
       return response.data;
     },
-    onSuccess: ({ round }) => {
+    onSuccess: ({ round, unlimited_session }) => {
       setPendingUnlimitedRoundId(round.id);
+      setPendingUnlimitedRoundSessionId(unlimited_session.id);
+      setPendingUnlimitedRoundGuestCount(round.pax_count ?? 0);
       setPendingUnlimitedRoundMetadata(round);
       setDineOrderType("unlimited");
       selectCart("dine_in_ala_carte");
-      setAdditionalGuestCount(0);
-      setAddingRoundGuests(false);
       setTableSessionOpen(false);
       setReturnToTableBoardAfterSessionClose(false);
       setSelectionView("menu");
@@ -551,6 +673,27 @@ export default function PosPage() {
       toast(`Round ${round.round_number} is ready. Add its products to the menu.`);
     },
     onError: (error) => toast(getApiErrorMessage(error, "Unable to add an Unlimited round."), "error")
+  });
+
+  const updateUnlimitedRoundGuestsMutation = useMutation({
+    mutationFn: async (input: {
+      unlimitedSessionId: string;
+      roundId: string;
+      additionalGuests: number;
+    }) => {
+      const response = await api.patch<{
+        round: { id: string; round_number: number; pax_count: number | null };
+      }>(
+        `/api/pos/dining/unlimited-sessions/${input.unlimitedSessionId}/rounds/${input.roundId}/guests`,
+        { additionalGuests: input.additionalGuests }
+      );
+      return response.data.round;
+    },
+    onSuccess: (round) => {
+      setPendingUnlimitedRoundMetadata(round);
+      queryClient.invalidateQueries({ queryKey: ["pos", "dining", "sessions"] });
+    },
+    onError: (error) => toast(getApiErrorMessage(error, "Unable to update additional guests."), "error")
   });
 
   const extendUnlimitedSessionMutation = useMutation({
@@ -585,14 +728,17 @@ export default function PosPage() {
   });
 
   const billOutPreviewQuery = useQuery({
-    queryKey: ["pos", "dining", "checkout-preview", tableSessionToolsId, billOutGuestCount, billOutSeniorPwdCount],
-    queryFn: async () => {
-      const response = await api.get<DiningCheckoutPreview>(
-        `/api/pos/dining/sessions/${tableSessionToolsId}/checkout-preview`,
-        { params: { guestCount: Number(billOutGuestCount), seniorPwdCount: Number(billOutSeniorPwdCount) } }
-      );
-      return response.data;
-    },
+    queryKey: billOutPreviewQueryKey(
+      tableSessionToolsId,
+      Number(billOutGuestCount),
+      Number(billOutSeniorPwdCount)
+    ),
+    queryFn: () => fetchBillOutPreview(
+      tableSessionToolsId,
+      Number(billOutGuestCount),
+      Number(billOutSeniorPwdCount)
+    ),
+    staleTime: 30_000,
     enabled: billOutOpen
       && Boolean(activeSession)
       && Number.isInteger(Number(billOutGuestCount))
@@ -601,21 +747,44 @@ export default function PosPage() {
       && Number(billOutSeniorPwdCount) >= 0
       && Number(billOutSeniorPwdCount) <= Number(billOutGuestCount)
   });
+  useEffect(() => {
+    if (!activeSession || !tableSessionToolsId) return;
+    void queryClient.prefetchQuery({
+      queryKey: billOutPreviewQueryKey(tableSessionToolsId, defaultBillOutGuestCount, 0),
+      queryFn: () => fetchBillOutPreview(tableSessionToolsId, defaultBillOutGuestCount, 0),
+      staleTime: 30_000
+    });
+  }, [
+    activeSession?.id,
+    activeSession?.guests.length,
+    activeUnlimitedSession?.pax_count,
+    defaultBillOutGuestCount,
+    queryClient,
+    tableSessionToolsId
+  ]);
   const billOutHasDiscountableItems = (billOutPreviewQuery.data?.discount_base_snapshot ?? 0) > 0;
 
   const billOutMutation = useMutation({
     mutationFn: async (input: { billSlipTotal: number }) => {
       if (!activeSession) throw new Error("The active table session is no longer available.");
-      const response = await api.post<{ transaction: PosTransaction; replayed: boolean }>(
-        `/api/pos/dining/sessions/${activeSession.id}/checkout`,
-        {
+      const sessionId = activeSession.id;
+      const body = {
           guestCount: Number(billOutGuestCount),
           seniorPwdCount: Number(billOutSeniorPwdCount),
           paymentMethod: billOutPaymentMethod,
           ...(billOutPaymentMethod === "cash" ? { cashReceived: Number(billOutCashReceived) } : {})
-        }
+      };
+      const result = await runIdempotentRequest(
+        async () => (await api.post<{ transaction: PosTransaction; replayed: boolean }>(
+          `/api/pos/dining/sessions/${sessionId}/checkout`,
+          body
+        )).data,
+        async () => (await api.get<{ transaction: PosTransaction; replayed: boolean }>(
+          `/api/pos/dining/sessions/${sessionId}/checkout-result`
+        )).data,
+        "table checkout"
       );
-      return { ...response.data, billSlipTotal: input.billSlipTotal };
+      return { ...result, billSlipTotal: input.billSlipTotal };
     },
     onSuccess: ({ transaction, billSlipTotal }) => {
       const tableNumber = activeSession?.table.table_number ?? selectedTable?.number;
@@ -628,12 +797,16 @@ export default function PosPage() {
       clearCurrentOrderPath();
       setSelectedDiningSessionId("");
       setPendingUnlimitedRoundId(null);
+      setPendingUnlimitedRoundSessionId(null);
+      setPendingUnlimitedRoundGuestCount(0);
+      setPendingUnlimitedRoundMetadata(null);
       setTableSessionOpen(false);
       queryClient.invalidateQueries({ queryKey: ["pos", "dining", "sessions"] });
       queryClient.invalidateQueries({ queryKey: ["pos", "dining", "tables"] });
       queryClient.invalidateQueries({ queryKey: ["pos", "dining", "upcoming-reservations"] });
       queryClient.invalidateQueries({ queryKey: ["pos", "transactions"] });
       queryClient.invalidateQueries({ queryKey: ["inventory"] });
+      queryClient.invalidateQueries({ queryKey: ["products"] });
       toast(`Payment complete, Table ${tableNumber ?? ""} is free`);
       if (Math.round(Number(transaction.total) * 100) !== Math.round(billSlipTotal * 100)) {
         setBillOutMismatchWarning(
@@ -655,20 +828,27 @@ export default function PosPage() {
       seniorPwdCount: number;
       billTotal: number;
     }) => {
-      await api.post(
-        `/api/pos/dining/sessions/${input.sessionId}/bill-printed`,
-        {
+      const url = `/api/pos/dining/sessions/${input.sessionId}/bill-printed`;
+      const body = {
           guestCount: input.guestCount,
           seniorPwdCount: input.seniorPwdCount,
           billTotal: input.billTotal
-        }
+      };
+      const response = await retryIdempotentUpdate(async () =>
+        api.post<{
+          session: {
+            bill_printed_at: string;
+            bill_printed_guest_count: number;
+            bill_printed_senior_pwd_count: number;
+          };
+        }>(url, body)
       );
       return {
         sessionId: input.sessionId,
         fields: {
-          bill_printed_at: new Date().toISOString(),
-          bill_printed_guest_count: input.guestCount,
-          bill_printed_senior_pwd_count: input.seniorPwdCount
+          bill_printed_at: response.data.session.bill_printed_at,
+          bill_printed_guest_count: response.data.session.bill_printed_guest_count,
+          bill_printed_senior_pwd_count: response.data.session.bill_printed_senior_pwd_count
         } satisfies BillPrintFields
       };
     },
@@ -683,6 +863,9 @@ export default function PosPage() {
     },
     onError: (error) => {
       toast(getApiErrorMessage(error, "Bill printed, but checkout could not be saved. Check the connection and retry."), "error");
+    },
+    onSettled: () => {
+      setBillPrintPending(false);
     }
   });
 
@@ -700,11 +883,17 @@ export default function PosPage() {
       if (!selectedPickupOrder) {
         throw new Error("Select a preparing or ready pickup order first.");
       }
-      const response = await api.post<{ order: PickupOrder; transaction: PickupReceiptTransaction }>(
-        `/api/pos/pickup-orders/${encodeURIComponent(selectedPickupOrder.order_number)}/complete`,
-        selectedPickupOrder.payment_status === "paid" ? {} : input.payment
+      const orderNumber = selectedPickupOrder.order_number;
+      const url = `/api/pos/pickup-orders/${encodeURIComponent(orderNumber)}/complete`;
+      const body = selectedPickupOrder.payment_status === "paid" ? {} : input.payment;
+      const result = await runIdempotentRequest(
+        async () => (await api.post<{ order: PickupOrder; transaction: PickupReceiptTransaction }>(url, body)).data,
+        async () => (await api.get<{ order: PickupOrder; transaction: PickupReceiptTransaction }>(
+          `/api/pos/pickup-orders/${encodeURIComponent(orderNumber)}/completion`
+        )).data,
+        "pickup completion"
       );
-      return { ...response.data, shouldPrint: input.shouldPrint };
+      return { ...result, shouldPrint: input.shouldPrint };
     },
     onSuccess: ({ transaction, shouldPrint }) => {
       if (shouldPrint) {
@@ -740,6 +929,7 @@ export default function PosPage() {
       setLastPickupReceipt(transaction);
       queryClient.invalidateQueries({ queryKey: ["pos", "pickup-orders"] });
       queryClient.invalidateQueries({ queryKey: ["inventory"] });
+      queryClient.invalidateQueries({ queryKey: ["products"] });
     },
     onError: (error) => {
       toast(getApiErrorMessage(error, "Unable to complete this pickup order."), "error");
@@ -757,11 +947,10 @@ export default function PosPage() {
       unlimitedRoundId: string | null;
       paxCount?: number;
     }) => {
-      const response = await api.post<{ order: CommittedDiningOrder; replayed: boolean }>(
-        "/api/pos/dining/confirm-order",
-        {
+      const idempotencyKey = draftKeys[cartKey];
+      const body = {
           selection: input.selection,
-          idempotencyKey: draftKeys[cartKey],
+          idempotencyKey,
           orderType: input.orderType,
           ...(input.orderType === "unlimited" ? { paxCount: input.paxCount } : {}),
           ...(input.unlimitedRoundId
@@ -776,9 +965,17 @@ export default function PosPage() {
               expectedUnitPrice: itemOrderType === "unlimited" ? 0 : Number(item.product.price)
             };
           })
-        }
+      };
+      return runIdempotentRequest(
+        async () => (await api.post<{ order: CommittedDiningOrder; replayed: boolean }>(
+          "/api/pos/dining/confirm-order",
+          body
+        )).data,
+        async () => (await api.get<{ order: CommittedDiningOrder; replayed: boolean }>(
+          `/api/pos/dining/orders/by-idempotency-key/${encodeURIComponent(idempotencyKey)}`
+        )).data,
+        "dine-in order confirmation"
       );
-      return response.data;
     },
     onSuccess: async ({ order }, input) => {
       localStorage.setItem(LAST_COMMITTED_ORDER_STORAGE_KEY, order.id);
@@ -806,6 +1003,8 @@ export default function PosPage() {
         bill_printed_senior_pwd_count: null
       });
       setPendingUnlimitedRoundId(null);
+      setPendingUnlimitedRoundSessionId(null);
+      setPendingUnlimitedRoundGuestCount(0);
       setPendingUnlimitedRoundMetadata(null);
       setSelectedReservation(null);
       const returnToExistingTableBoard = customerType === "existing_table"
@@ -822,21 +1021,37 @@ export default function PosPage() {
       queryClient.invalidateQueries({ queryKey: ["pos", "kitchen", "orders"] });
       queryClient.invalidateQueries({ queryKey: ["inventory"] });
       queryClient.invalidateQueries({ queryKey: ["products"] });
-      let tableTotal: number | null = null;
-      try {
-        const response = await api.get<{ sessions: PosDiningSession[] }>("/api/pos/dining/sessions");
-        const committedSession = response.data.sessions.find((session) => session.id === order.dining_session_id);
-        if (committedSession) {
-          tableTotal = committedSession.orders
-            .filter((savedOrder) => savedOrder.status === "committed")
-            .reduce((sum, savedOrder) => sum + sumOrderLines(savedOrder.items), 0);
-        }
-        queryClient.setQueryData(["pos", "dining", "sessions"], response.data.sessions);
-        setOrderPrintWarning("");
-      } catch (error) {
-        console.error("Unable to load saved table orders for the order slip", error);
-        setOrderPrintWarning("The order was saved, but its table total could not be loaded from saved session lines.");
+      const cachedSessions = queryClient.getQueryData<PosDiningSession[]>(["pos", "dining", "sessions"]);
+      const cachedSession = cachedSessions?.find((session) => session.id === order.dining_session_id) ?? activeSession;
+      const savedOrders = cachedSession?.orders ?? [];
+      const savedOrder: PosDiningSession["orders"][number] = {
+        id: order.id,
+        order_number: order.order_number,
+        status: "committed",
+        order_type: input.orderType,
+        items: order.items.map((item) => ({
+          id: item.id,
+          name_snapshot: item.name_snapshot,
+          quantity: item.quantity,
+          unit_price: item.unit_price,
+          total_price: item.total_price
+        }))
+      };
+      const updatedOrders = savedOrders.some((item) => item.id === order.id)
+        ? savedOrders
+        : [...savedOrders, savedOrder];
+      const tableTotal = updatedOrders
+        .filter((savedOrder) => savedOrder.status === "committed")
+        .reduce((sum, savedOrder) => sum + sumOrderLines(savedOrder.items), 0);
+      if (cachedSessions) {
+        queryClient.setQueryData<PosDiningSession[]>(
+          ["pos", "dining", "sessions"],
+          cachedSessions.map((session) => session.id === order.dining_session_id
+            ? { ...session, orders: updatedOrders }
+            : session)
+        );
       }
+      setOrderPrintWarning("");
       try {
         const printStarted = printDiningOrderSlip(order, false, {
           cashierName: currentCashierName(),
@@ -873,7 +1088,74 @@ export default function PosPage() {
       return;
     }
 
-    setPaymentOpen(true);
+    if (pendingTakeoutOrder?.slipsPrinted) {
+      setPaymentOpen(true);
+      return;
+    }
+
+    if (takeoutPrintInFlight.current) return;
+    const pending: PendingTakeoutCheckout = {
+      transactionNumber: pendingTakeoutOrder?.transactionNumber ?? createTakeoutTransactionNumber(),
+      customerName,
+      createdAt: pendingTakeoutOrder?.createdAt ?? new Date().toISOString(),
+      items: takeoutItems,
+      slipsPrinted: false
+    };
+
+    try {
+      savePendingTakeoutCheckout(pending);
+    } catch (error) {
+      console.error("Unable to save the takeout checkout before printing", error);
+      toast("The takeout checkout could not be saved, so the order slip was not printed.", "error");
+      return;
+    }
+
+    takeoutPrintInFlight.current = true;
+    setTakeoutPrintPending(true);
+    let printErrorOccurred = false;
+    try {
+      const printStarted = printDiningOrderSlip(pendingTakeoutOrderSlip(pending), false, {
+        cashierName: currentCashierName(),
+        orderType: "TAKEOUT",
+        customerName: pending.customerName,
+        paperSize: systemSettings.receipt_paper_size,
+        onError: (error) => {
+          printErrorOccurred = true;
+          console.error("Takeout order slip printing failed", error);
+          takeoutPrintInFlight.current = false;
+          setTakeoutPrintPending(false);
+          toast("The takeout order slip could not be printed. Checkout has not started.", "error");
+        },
+        onUnassignedStation: (itemCount) => toast(
+          `${itemCount} item${itemCount === 1 ? "" : "s"} ${itemCount === 1 ? "has" : "have"} no kitchen station. Set the station in Menu products.`,
+          "warning"
+        ),
+        onAfterPrint: (slipCount) => {
+          const printedOrder = { ...pending, slipsPrinted: true };
+          try {
+            savePendingTakeoutCheckout(printedOrder);
+          } catch (error) {
+            console.error("Unable to persist the printed takeout checkout", error);
+            setPendingTakeoutOrder(printedOrder);
+            toast("The slips printed, but the checkout could not be saved for a page refresh.", "error");
+          }
+          takeoutPrintInFlight.current = false;
+          setTakeoutPrintPending(false);
+          toast(slipCount === 1 ? "Order slip printed" : `${slipCount} order slips printed`);
+          setPaymentOpen(true);
+        }
+      });
+      if (!printStarted && !printErrorOccurred) {
+        takeoutPrintInFlight.current = false;
+        setTakeoutPrintPending(false);
+        toast("This takeout order is already being printed.", "error");
+      }
+    } catch (error) {
+      takeoutPrintInFlight.current = false;
+      setTakeoutPrintPending(false);
+      console.error("Takeout order slip printing failed", error);
+      toast("The takeout order slip could not be printed. Checkout has not started.", "error");
+    }
   }
 
   function handlePrintTestSlip() {
@@ -934,11 +1216,20 @@ export default function PosPage() {
 
   function handlePrintBillSlip(reprint = false) {
     const preview = billOutPreviewQuery.data;
-    if (!activeSession || !preview || billOutPreviewQuery.isFetching || billOutMutation.isPending || billPrintedMutation.isPending) return;
+    if (
+      !activeSession
+      || !preview
+      || billOutPreviewQuery.isFetching
+      || billOutMutation.isPending
+      || billPrintedMutation.isPending
+      || billPrintPending
+    ) return;
 
     try {
+      setBillPrintPending(true);
       const started = printBillSlip(preview, systemSettings.receipt_paper_size, () => {
         if (reprint) {
+          setBillPrintPending(false);
           toast("Bill printed");
           return;
         }
@@ -949,11 +1240,16 @@ export default function PosPage() {
           billTotal: preview.total
         });
       }, (error) => {
+        setBillPrintPending(false);
         console.error("Bill slip printing failed", error);
         toast("The bill slip could not be printed. Checkout has not started.", "error");
       });
-      if (!started) toast("This bill is already being printed.", "error");
+      if (!started) {
+        setBillPrintPending(false);
+        toast("This bill is already being printed.", "error");
+      }
     } catch (error) {
+      setBillPrintPending(false);
       console.error("Bill slip printing failed", error);
       toast("The bill slip could not be printed. Checkout has not started.", "error");
     }
@@ -961,13 +1257,7 @@ export default function PosPage() {
 
   function openBillOutDialog(snapshot?: BillPrintSnapshot) {
     if (!activeSession && !snapshot) return;
-    setBillOutGuestCount(String(snapshot?.guestCount ?? Math.max(
-      activeSession?.guests.length ?? 0,
-      activeUnlimitedSession?.pax_count ?? 0,
-      latestCompletedUnlimitedSession?.pax_count ?? 0,
-      headcount,
-      1
-    )));
+    setBillOutGuestCount(String(snapshot?.guestCount ?? defaultBillOutGuestCount));
     setBillOutStep(snapshot ? "payment" : "bill");
     setBillOutSeniorPwdCount(String(snapshot?.seniorPwdCount ?? 0));
     setBillOutCashReceived("");
@@ -979,14 +1269,13 @@ export default function PosPage() {
 
   function closeTableSessionDialog() {
     setTableSessionOpen(false);
-    setAddingRoundGuests(false);
     if (returnToTableBoardAfterSessionClose) {
       setSelectionView("table-board");
       setReturnToTableBoardAfterSessionClose(false);
     }
   }
 
-  function handleAddRoundContinue() {
+  function handleAddRound() {
     if (!activeSession) {
       toast("Select an active table before adding a round.");
       return;
@@ -995,7 +1284,20 @@ export default function PosPage() {
       diningSessionId: activeSession.id,
       unlimitedSessionId: activeUnlimitedSession?.id ?? null,
       basePaxCount: activeUnlimitedSession?.pax_count ?? headcount,
-      additionalGuests: additionalGuestCount
+      additionalGuests: 0
+    });
+  }
+
+  function changePendingUnlimitedRoundGuestCount(nextGuestCount: number) {
+    if (!pendingUnlimitedRoundSessionId || !pendingUnlimitedRoundId) return;
+    const previousGuestCount = pendingUnlimitedRoundGuestCount;
+    setPendingUnlimitedRoundGuestCount(nextGuestCount);
+    updateUnlimitedRoundGuestsMutation.mutate({
+      unlimitedSessionId: pendingUnlimitedRoundSessionId,
+      roundId: pendingUnlimitedRoundId,
+      additionalGuests: nextGuestCount
+    }, {
+      onError: () => setPendingUnlimitedRoundGuestCount(previousGuestCount)
     });
   }
 
@@ -1108,6 +1410,9 @@ export default function PosPage() {
   function chooseCustomerEntry(entry: "walk_in" | "reservation" | "pickup", service = customerService) {
     setSelectedDiningSessionId("");
     setPendingUnlimitedRoundId(null);
+    setPendingUnlimitedRoundSessionId(null);
+    setPendingUnlimitedRoundGuestCount(0);
+    setPendingUnlimitedRoundMetadata(null);
     setTableSessionOpen(false);
     if (service === "dine_in") {
       setCustomerType("new_customer");
@@ -1143,7 +1448,21 @@ export default function PosPage() {
     }
   }
 
-  function clearCurrentOrderPath() {
+  function clearCurrentOrderPath(force = false) {
+    if (pendingTakeoutOrder?.slipsPrinted && !force) {
+      toast("The takeout slips are already printed. Complete checkout before clearing this order.", "error");
+      return;
+    }
+    if (pendingTakeoutOrder) {
+      try {
+        savePendingTakeoutCheckout(null);
+      } catch (error) {
+        console.error("Unable to clear the saved takeout checkout", error);
+        toast("The saved takeout checkout could not be cleared.", "error");
+        if (!force) return;
+        setPendingTakeoutOrder(null);
+      }
+    }
     setCustomerType("new_customer");
     setCustomerService("takeout");
     setDineInEntryType("walk_in");
@@ -1174,6 +1493,9 @@ export default function PosPage() {
     setSelectedPickupOrder(null);
     setSelectedDiningSessionId("");
     setPendingUnlimitedRoundId(null);
+    setPendingUnlimitedRoundSessionId(null);
+    setPendingUnlimitedRoundGuestCount(0);
+    setPendingUnlimitedRoundMetadata(null);
     setTableSessionOpen(false);
     setReturnToTableBoardAfterSessionClose(false);
     setSelectionView("table-board");
@@ -1190,6 +1512,9 @@ export default function PosPage() {
   }) {
     if (selection.sessionId !== selectedDiningSessionId) {
       setPendingUnlimitedRoundId(null);
+      setPendingUnlimitedRoundSessionId(null);
+      setPendingUnlimitedRoundGuestCount(0);
+      setPendingUnlimitedRoundMetadata(null);
     }
     setSelectedTable({
       id: selection.tableId,
@@ -1329,7 +1654,7 @@ export default function PosPage() {
       ? items.length === 0 ? "Print bill" : "Confirm and print"
       : isDineIn
         ? selectedTable ? "Confirm & Print" : selectedReservation ? "Select table/s" : "Proceed"
-        : "Checkout";
+        : pendingTakeoutOrder?.slipsPrinted ? "Checkout" : "Confirm and print";
   const actionDisabled = isPickupCustomer
     ? !selectedPickupOrder || pickupCompletionMutation.isPending
     : isDineIn
@@ -1349,7 +1674,12 @@ export default function PosPage() {
             || unlimitedSettingsQuery.isError
             || !unlimitedSettingsQuery.data
             ))
-      : items.length === 0 || checkoutMutation.isPending;
+      : takeoutItems.length === 0 || checkoutMutation.isPending || takeoutPrintPending;
+  const takeoutCartLocked = Boolean(
+    pendingTakeoutOrder?.slipsPrinted
+    && customerType === "new_customer"
+    && customerService === "takeout"
+  );
 
   const selectionContent = selectionView === "table-board" ? (
     <DiningService
@@ -1450,6 +1780,12 @@ export default function PosPage() {
                 </p>
               )}
             </div>
+          ) : takeoutRestoreError ? (
+            <p role="alert" className="rounded-md border border-red-300 bg-red-50 p-3 text-sm text-red-900">{takeoutRestoreError}</p>
+          ) : pendingTakeoutOrder?.slipsPrinted ? (
+            <p role="status" className="rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
+              Slips already printed for {pendingTakeoutOrder.transactionNumber}. Items are locked; choose Checkout to resume payment.
+            </p>
           ) : null}
           selectionSummary={selectedTable
             ? selectedReservation
@@ -1466,6 +1802,7 @@ export default function PosPage() {
           }
           currentOrderPath={currentOrderPath}
           onClearCurrentOrder={clearCurrentOrderPath}
+          takeoutLocked={takeoutCartLocked}
           customerService={customerService}
           cartKey={cartKey}
           orderType={orderType}
@@ -1481,19 +1818,29 @@ export default function PosPage() {
           unlimitedPricePerPerson={unlimitedSettingsQuery.data?.price_per_person ?? null}
           activeUnlimitedPaxCount={activeUnlimitedSession?.pax_count ?? null}
           activeUnlimitedPricePerPerson={activeUnlimitedSession?.price_per_pax ?? null}
+          pendingUnlimitedRoundId={pendingUnlimitedRoundId}
+          pendingUnlimitedRoundGuestCount={pendingUnlimitedRoundGuestCount}
+          pendingUnlimitedRoundGuestUpdatePending={updateUnlimitedRoundGuestsMutation.isPending}
+          onPendingUnlimitedRoundGuestCountChange={changePendingUnlimitedRoundGuestCount}
           unlimitedMenuScope={unlimitedMenuScope}
           onAddItem={(product, itemOrderType) => {
-            if (!isPickupCustomer) addOrderBuilderItem(product, itemOrderType);
+            if (!isPickupCustomer && !takeoutCartLocked) addOrderBuilderItem(product, itemOrderType);
           }}
-          onRemoveItem={(productId, itemOrderType) => removeItemFrom(cartKey, productId, itemOrderType)}
-          onDecrementItem={(productId, itemOrderType) => decrementItemFrom(cartKey, productId, itemOrderType)}
+          onRemoveItem={(productId, itemOrderType) => {
+            if (!takeoutCartLocked) removeItemFrom(cartKey, productId, itemOrderType);
+          }}
+          onDecrementItem={(productId, itemOrderType) => {
+            if (!takeoutCartLocked) decrementItemFrom(cartKey, productId, itemOrderType);
+          }}
           customerName={customerName}
-          onCustomerNameChange={setCustomerName}
+          onCustomerNameChange={(name) => {
+            if (!takeoutCartLocked) setCustomerName(name);
+          }}
           lastCommittedOrderNumber={isPickupCustomer ? null : lastCommittedOrderQuery.data?.order_number}
           onReprintLastOrder={handleReprintLastOrder}
           actionLabel={actionLabel}
           actionDisabled={actionDisabled}
-          actionPending={pickupCompletionMutation.isPending || dineInConfirmationMutation.isPending || checkoutMutation.isPending}
+          actionPending={pickupCompletionMutation.isPending || dineInConfirmationMutation.isPending || checkoutMutation.isPending || takeoutPrintPending}
           actionSucceeded={pickupCompletionMutation.isSuccess || dineInConfirmationMutation.isSuccess || checkoutMutation.isSuccess}
           onAction={handlePrimaryAction}
         />
@@ -1508,61 +1855,13 @@ export default function PosPage() {
       />
       <Dialog
         open={tableSessionOpen}
-        title={addingRoundGuests
-          ? "Add Unlimited round"
-          : `Table ${activeSession?.table.table_number ?? selectedTable?.number ?? ""} session`}
+        title={`Table ${activeSession?.table.table_number ?? selectedTable?.number ?? ""} session`}
         onClose={() => {
           closeTableSessionDialog();
         }}
         panelClassName="max-w-5xl"
       >
-        {addingRoundGuests ? (
-          <div className="grid justify-items-center gap-4">
-            <p className="text-sm font-medium text-slate-700">Additional guests (optional)</p>
-            <div className="flex items-center gap-3" role="group" aria-label="Additional guests">
-              <Button
-                type="button"
-                variant="outline"
-                aria-label="Decrease additional guests"
-                disabled={additionalGuestCount <= 0}
-                onClick={() => setAdditionalGuestCount((count) => Math.max(count - 1, 0))}
-              >
-                <Minus aria-hidden="true" />
-              </Button>
-              <output className="min-w-10 text-center text-lg font-semibold" aria-label="Additional guest count">
-                {additionalGuestCount}
-              </output>
-              <Button
-                type="button"
-                variant="outline"
-                aria-label="Increase additional guests"
-                disabled={
-                  additionalGuestCount >= Math.max(100 - (activeUnlimitedSession?.pax_count ?? headcount), 0)
-                }
-                onClick={() => setAdditionalGuestCount((count) => count + 1)}
-              >
-                <Plus aria-hidden="true" />
-              </Button>
-            </div>
-            <div className="flex w-full justify-end gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                disabled={addUnlimitedRoundMutation.isPending}
-                onClick={() => setAddingRoundGuests(false)}
-              >
-                Cancel
-              </Button>
-              <Button
-                type="button"
-                disabled={!activeSession || addUnlimitedRoundMutation.isPending}
-                onClick={handleAddRoundContinue}
-              >
-                {addUnlimitedRoundMutation.isPending ? "Adding round..." : "Continue"}
-              </Button>
-            </div>
-          </div>
-        ) : !activeSession ? (
+        {!activeSession ? (
           <p role="status" className="text-sm text-slate-600">Loading the active table session...</p>
         ) : (
           <div
@@ -1596,12 +1895,10 @@ export default function PosPage() {
                   <Button
                     type="button"
                     variant="outline"
-                    onClick={() => {
-                      setAdditionalGuestCount(0);
-                      setAddingRoundGuests(true);
-                    }}
+                    disabled={addUnlimitedRoundMutation.isPending}
+                    onClick={handleAddRound}
                   >
-                    Add round
+                    {addUnlimitedRoundMutation.isPending ? "Adding round..." : "Add round"}
                   </Button>
                   <Button
                     type="button"
@@ -1640,12 +1937,10 @@ export default function PosPage() {
                   <Button
                     type="button"
                     variant="outline"
-                    onClick={() => {
-                      setAdditionalGuestCount(0);
-                      setAddingRoundGuests(true);
-                    }}
+                    disabled={addUnlimitedRoundMutation.isPending}
+                    onClick={handleAddRound}
                   >
-                    Add round
+                    {addUnlimitedRoundMutation.isPending ? "Adding round..." : "Add round"}
                   </Button>
                 </div>
               </>
@@ -1689,12 +1984,10 @@ export default function PosPage() {
                 <Button
                   type="button"
                   variant="outline"
-                  onClick={() => {
-                    setAdditionalGuestCount(0);
-                    setAddingRoundGuests(true);
-                  }}
+                  disabled={addUnlimitedRoundMutation.isPending}
+                  onClick={handleAddRound}
                 >
-                  Add round
+                  {addUnlimitedRoundMutation.isPending ? "Adding round..." : "Add round"}
                 </Button>
                 {hasCommittedTableOrders && (
                   <Button
@@ -1773,6 +2066,7 @@ export default function PosPage() {
             url: "/api/pos/transaction",
             body: {
               customerName,
+              transactionNumber: pendingTakeoutOrder?.transactionNumber,
               transactionType: "takeout",
               paymentMethod: "cash",
               items: takeoutItems.map((item) => ({
@@ -1797,7 +2091,10 @@ export default function PosPage() {
               shouldPrint: true
             });
           } else {
-            checkoutMutation.mutate(payment);
+            checkoutMutation.mutate({
+              ...payment,
+              transactionNumber: pendingTakeoutOrder?.transactionNumber
+            });
           }
         }}
       />
@@ -1827,10 +2124,10 @@ export default function PosPage() {
           {billOutPreviewQuery.isError && <p role="alert" className="text-sm text-red-700">Unable to calculate the bill. Check the guest counts and retry.</p>}
           {billOutPreviewQuery.data && (
             <div className="grid gap-2 rounded-md bg-slate-50 p-3 text-sm">
-              {billOutPreviewQuery.data.unlimited_lines.length > 0 && (
+              {billOutPreviewQuery.data.unlimited_lines.some((line) => line.quantity > 0) && (
                 <section className="grid gap-1">
                   <p className="font-semibold text-slate-800">Unlimited per round</p>
-                  {billOutPreviewQuery.data.unlimited_lines.map((line, index) => (
+                  {billOutPreviewQuery.data.unlimited_lines.filter((line) => line.quantity > 0).map((line, index) => (
                     <TotalLine
                       key={`${line.name}-${index}`}
                       label={`${line.name} · ${line.quantity} × ${money(line.unit_price)}`}
@@ -1972,7 +2269,7 @@ export default function PosPage() {
               <Button
                 type="button"
                 variant="outline"
-                disabled={!billOutPreviewQuery.data || billOutPreviewQuery.isFetching || billOutMutation.isPending}
+                disabled={!billOutPreviewQuery.data || billOutPreviewQuery.isFetching || billOutMutation.isPending || billPrintPending}
                 onClick={() => handlePrintBillSlip(true)}
               >
                 Reprint bill
@@ -1982,7 +2279,7 @@ export default function PosPage() {
           <Button
             className="pos-primary-action"
             disabled={billOutStep === "bill"
-              ? !billOutPreviewQuery.data || billOutPreviewQuery.isFetching || billPrintedMutation.isPending
+              ? !billOutPreviewQuery.data || billOutPreviewQuery.isFetching || billPrintedMutation.isPending || billPrintPending
               : billOutMutation.isPending
                 || !billOutPreviewQuery.data
                 || (billOutPaymentMethod === "cash"
@@ -1990,8 +2287,8 @@ export default function PosPage() {
             onClick={billOutStep === "bill" ? () => handlePrintBillSlip() : handleBillOutConfirm}
           >
             {billOutStep === "bill"
-              ? billPrintedMutation.isPending
-                ? "Saving bill..."
+              ? billPrintPending || billPrintedMutation.isPending
+                ? <><LoaderCircle className="pos-action-spinner mr-2 inline h-4 w-4" aria-hidden="true" />Printing bill...</>
                 : "Print Bill"
               : billOutMutation.isPending
                 ? <><LoaderCircle className="pos-action-spinner mr-2 inline h-4 w-4" aria-hidden="true" />Completing payment...</>

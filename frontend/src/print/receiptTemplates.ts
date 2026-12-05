@@ -255,6 +255,9 @@ export function renderOrderSlipPages(
 
 export function renderBillSlip(preview: BillSlipData, options: TemplateOptions = {}) {
   const profile = options.profile ?? getPrintProfile();
+  const unlimitedLines = preview.unlimited_lines.filter((item) =>
+    Number.isFinite(item.quantity) && item.quantity > 0
+  );
   const groups = [
     preview.a_la_carte_lines.length > 0
       ? section("A LA CARTE ITEMS", `${preview.a_la_carte_lines.map((item) => itemRow(item.quantity, item.name, item.total_price)).join("")}${row("A la carte subtotal", formatCurrency(preview.a_la_carte_lines.reduce((sum, item) => sum + Number(item.total_price), 0)), false, true)}`)
@@ -262,8 +265,8 @@ export function renderBillSlip(preview: BillSlipData, options: TemplateOptions =
     preview.unlimited_order_lines.length > 0
       ? section("ADD-ONS", preview.unlimited_order_lines.map((item) => itemRow(item.quantity, item.name, item.total_price)).join(""))
       : "",
-    preview.unlimited_lines.length > 0
-      ? section("UNLIMITED", `${preview.unlimited_lines.map((item) => itemRow(item.quantity, `${item.name} @ ${formatCurrency(item.unit_price)}`, item.total_price)).join("")}${row("Unlimited subtotal", formatCurrency(preview.unlimited_amount), false, true)}`)
+    unlimitedLines.length > 0
+      ? section("UNLIMITED", `${unlimitedLines.map((item) => itemRow(item.quantity, `${item.name} @ ${formatCurrency(item.unit_price)}`, item.total_price)).join("")}${row("Unlimited subtotal", formatCurrency(preview.unlimited_amount), false, true)}`)
       : "",
     preview.leftover_lines.length > 0
       ? section("LEFTOVER FEES", preview.leftover_lines.map((item) => itemRow(item.quantity, item.name, item.total)).join(""))
@@ -299,7 +302,9 @@ export function renderPaidReceipt(
   const items = transaction.items.map((item) =>
     itemRow(item.quantity, item.name_snapshot ?? item.selling_product?.name ?? "", item.total_price, item.notes)
   ).join("");
-  const charges = (transaction.charges ?? []).map((charge) =>
+  const charges = (transaction.charges ?? []).filter((charge) =>
+    Number.isFinite(Number(charge.quantity)) && Number(charge.quantity) > 0
+  ).map((charge) =>
     itemRow(charge.quantity, charge.name_snapshot, charge.total_price, charge.notes)
   ).join("");
   const tableNumber = transaction.table_number_snapshot ?? transaction.dining_session?.table?.table_number;

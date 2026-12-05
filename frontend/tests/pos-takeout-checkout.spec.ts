@@ -30,6 +30,7 @@ test("takeout checkout creates one immediate sale and receipt without entering d
         name: "California Roll",
         category: "Sushi",
         price: 100,
+        kitchen_station: "roll",
         is_available: true,
         available_stock: 5
       }] } });
@@ -59,9 +60,10 @@ test("takeout checkout creates one immediate sale and receipt without entering d
         return;
       }
       checkoutBodies.push(body);
+      const transactionNumber = String(body.transactionNumber);
       await route.fulfill({ status: 201, json: { transaction: {
         id: "transaction-1",
-        transaction_number: "POS-TAKEOUT-001",
+        transaction_number: transactionNumber,
         customer_name: "Walk-in",
         transaction_type: "takeout",
         subtotal: 200,
@@ -75,7 +77,7 @@ test("takeout checkout creates one immediate sale and receipt without entering d
           quantity: 2,
           unit_price: 100,
           total_price: 200,
-          selling_product: { name: "California Roll" }
+          selling_product: { name: "California Roll", kitchen_station: "roll" }
         }]
       } } });
       return;
@@ -93,7 +95,17 @@ test("takeout checkout creates one immediate sale and receipt without entering d
   await expect(cart.locator(".pos-cart-line-name")).toHaveText("California Roll");
   await expect(cart.locator(".pos-quantity-stepper")).toContainText("2");
   await page.setViewportSize({ width: 800, height: 600 });
-  await page.getByRole("button", { name: "Checkout" }).click();
+  await page.getByRole("button", { name: "Confirm and print" }).click();
+  const orderSlipFrame = page.locator('iframe[data-receipt-print-frame="true"][title^="Order KTN-"]');
+  await expect(orderSlipFrame).toHaveCount(1);
+  const transactionNumber = (await orderSlipFrame.getAttribute("title"))?.replace("Order ", "");
+  expect(transactionNumber).toMatch(/^KTN-\d{8}-[A-F0-9]{32}$/);
+  const orderSlip = page.frameLocator('iframe[data-receipt-print-frame="true"][title^="Order KTN-"]');
+  await expect(orderSlip.locator(".kitchen-station-title")).toHaveText(["ROLL KITCHEN"]);
+  await expect(orderSlip.locator("body")).toContainText(transactionNumber ?? "");
+  await expect(page.getByRole("dialog", { name: "Payment" })).toHaveCount(0);
+  expect(checkoutBodies).toHaveLength(0);
+  await finishReceiptPrint(page);
 
   const payment = page.getByRole("dialog", { name: "Payment" });
   await expect(payment).toContainText("PHP 200.00");
@@ -111,14 +123,14 @@ test("takeout checkout creates one immediate sale and receipt without entering d
   await expect(payment.getByText("Change: PHP 50.00")).toBeVisible();
 
   await cashInput.press("Enter");
-  const receipt = await expectReceiptPrint(page, "Receipt POS-TAKEOUT-001");
+  const receipt = await expectReceiptPrint(page, `Receipt ${transactionNumber}`);
   const receiptLogo = receipt.locator("img.receipt-logo");
   await expect(receiptLogo).toHaveAttribute("src", /^data:image\/png;base64,/);
   expect(await receiptLogo.evaluate((logo) => parseFloat(getComputedStyle(logo).width))).toBeGreaterThan(110);
   await expect(receipt.locator("body")).toContainText("KATANA SUSHI");
   await expect(receiptLogo).toHaveJSProperty("complete", true);
   expect(await receiptLogo.evaluate((logo) => logo.naturalWidth)).toBeGreaterThan(0);
-  await expect(receipt.locator("body")).toContainText("POS-TAKEOUT-001");
+  await expect(receipt.locator("body")).toContainText(transactionNumber ?? "");
   await expect(receipt.locator("body")).toContainText("California Roll");
   await expect(receipt.locator(".item-quantity")).toContainText("2x");
   await expect(receipt.locator("body")).not.toContainText("Table");
@@ -126,6 +138,7 @@ test("takeout checkout creates one immediate sale and receipt without entering d
 
   expect(checkoutBodies).toHaveLength(1);
   expect(checkoutBodies[0]).toMatchObject({
+    transactionNumber,
     transactionType: "takeout",
     paymentMethod: "cash",
     cashReceived: 250,
@@ -140,7 +153,8 @@ test("takeout checkout creates one immediate sale and receipt without entering d
   });
   expect(checkoutBodies[0]).not.toHaveProperty("orderType");
   expect(diningRequests).toEqual([]);
-  await expect(page.getByRole("button", { name: "Checkout" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Confirm and print" })).toBeDisabled();
+  await expect(page.getByText("Payment completed.")).toBeVisible();
   await finishReceiptPrint(page);
 });
 
@@ -165,6 +179,7 @@ test("takeout checkout applies the shared Senior/PWD discount to the server-calc
         name: "California Roll",
         category: "Sushi",
         price: 1000,
+        kitchen_station: "roll",
         is_available: true,
         available_stock: 5
       }] } });
@@ -198,9 +213,10 @@ test("takeout checkout applies the shared Senior/PWD discount to the server-calc
         return;
       }
       checkoutBodies.push(body);
+      const transactionNumber = String(body.transactionNumber);
       await route.fulfill({ status: 201, json: { transaction: {
         id: "transaction-2",
-        transaction_number: "POS-TAKEOUT-940",
+        transaction_number: transactionNumber,
         customer_name: "Walk-in",
         transaction_type: "takeout",
         subtotal: 1000,
@@ -219,7 +235,7 @@ test("takeout checkout applies the shared Senior/PWD discount to the server-calc
           quantity: 1,
           unit_price: 1000,
           total_price: 1000,
-          selling_product: { name: "California Roll" }
+          selling_product: { name: "California Roll", kitchen_station: "roll" }
         }]
       } } });
       return;
@@ -230,7 +246,9 @@ test("takeout checkout applies the shared Senior/PWD discount to the server-calc
   await page.goto("/staff/pos");
   await page.getByRole("button", { name: "Takeout", exact: true }).click();
   await page.getByRole("region", { name: "POS order builder" }).getByRole("button", { name: /California Roll Sushi/ }).click();
-  await page.getByRole("button", { name: "Checkout" }).click();
+  await page.getByRole("button", { name: "Confirm and print" }).click();
+  await expect(page.locator('iframe[data-receipt-print-frame="true"][title^="Order KTN-"]')).toHaveCount(1);
+  await finishReceiptPrint(page);
 
   const payment = page.getByRole("dialog", { name: "Payment" });
   await expect(payment).toContainText("PHP 1,000.00");
@@ -243,7 +261,7 @@ test("takeout checkout applies the shared Senior/PWD discount to the server-calc
   await expect(payment.getByText("Change: PHP 60.00")).toBeVisible();
 
   await payment.getByRole("button", { name: "Complete payment" }).click();
-  const receipt = await expectReceiptPrint(page, "Receipt POS-TAKEOUT-940");
+  const receipt = await expectReceiptPrint(page, "Receipt " + String(checkoutBodies[0].transactionNumber));
   await expect(receipt.locator("body")).toContainText("Senior/PWD discount");
   await expect(receipt.locator("body")).toContainText("PHP 60.00");
   await expect(receipt.locator("body")).toContainText("TOTAL PAID");

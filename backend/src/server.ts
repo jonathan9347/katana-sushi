@@ -24,7 +24,13 @@ async function startServer() {
 
   // Import only after environment configuration and database readiness.
   const appModule: typeof import("./app") = require("./app");
-  const { default: app, startAutoCompleteTask, startTakeoutExpiryTask } = appModule;
+  const {
+    default: app,
+    ensureBeverageStockMaterials,
+    startAutoCompleteTask,
+    startTakeoutExpiryTask
+  } = appModule;
+  await ensureBeverageStockMaterials();
 
   server = app.listen(port, () => {
     console.log(`Katana Sushi API running on http://localhost:${port}`);
