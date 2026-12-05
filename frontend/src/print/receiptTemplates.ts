@@ -399,3 +399,18 @@ export function renderCateringReceipt(
     <p class="receipt-thanks strong-thanks">Katana Sushi Catering!</p>
     ${feedSpace()}`;
 }
+
+export function renderPrinterTestSlip(profile: PrintProfile = getPrintProfile()) {
+  return `${header("PRINTER TEST SLIP", true, profile, "receipt-title order-title")}
+    ${labelValue("PAPER WIDTH", `${profile.paperWidthMm} mm`)}
+    ${labelValue("PRINTABLE WIDTH", `${profile.printableWidthMm} mm`)}
+    ${labelValue("TEXT SIZE", profile.textSize)}
+    ${labelValue("DARKNESS", profile.darkness)}
+    ${divider(true)}
+    ${section("SAMPLE ITEMS", `${itemRow(1, "California Roll", 180)}${itemRow(2, "Iced Tea", 120, "No ice")}`)}
+    ${divider(true)}
+    ${totalBlock("SAMPLE TOTAL", 300)}
+    ${divider()}
+    <p class="receipt-thanks">Check alignment and darkness.</p>
+    ${feedSpace()}`;
+}

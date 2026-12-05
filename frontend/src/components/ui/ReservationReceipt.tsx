@@ -1,9 +1,11 @@
+import { useRef } from "react";
 import { Printer } from "lucide-react";
 import type React from "react";
 import { formatManilaDate, formatTime12 } from "../../lib/dateTime";
 import { formatCateringEventType, formatCurrencyPHP, formatStatus, formatVenueType } from "../../lib/reservationDetails";
 import { formatCateringPackageSnapshots } from "../../lib/cateringPackageSnapshot";
 import { formatDateTime, humanizeEnum, shortRef } from "../../lib/display";
+import { printReceiptElement } from "../../pages/staff/pos/printLayout";
 import { Button } from "./button";
 
 export type ReservationProduct = {
@@ -198,6 +200,7 @@ function Section({ title, children }: { title: string; children: React.ReactNode
 }
 
 export function ReservationReceipt({ reservation, actions, paymentControls, showPrintButton = true, onClose }: ReservationReceiptProps) {
+  const receiptRef = useRef<HTMLDivElement>(null);
   const products = reservation.selected_products ?? [];
   const packageItems = getPackageItems(reservation.package_items);
   const cateringPackageSnapshots = formatCateringPackageSnapshots(reservation.package_snapshot);
@@ -220,8 +223,23 @@ export function ReservationReceipt({ reservation, actions, paymentControls, show
       }, 0), 0)
     : numberValue(reservation.downpayment_amount);
 
+  function handlePrintReceipt() {
+    if (!receiptRef.current) return;
+    const reference = reservation.reference ?? reservation.booking_id ?? reservation.reservation_id ?? reservation.id ?? "unknown";
+    const started = printReceiptElement({
+      key: `reservation:${reference}`,
+      title: `Reservation ${reference}`,
+      element: receiptRef.current,
+      onError: (error) => {
+        console.error("Reservation receipt printing failed", error);
+        window.alert("The reservation receipt could not be prepared for printing.");
+      }
+    });
+    if (!started) window.alert("A reservation print job is already in progress.");
+  }
+
   return (
-    <div className="reservation-print-scope">
+    <div ref={receiptRef} className="reservation-print-scope">
       <div className="receipt mx-auto max-w-3xl rounded-lg border border-slate-300 bg-white p-4 font-mono text-slate-950 shadow-sm sm:p-6">
         <header className="text-center">
           <p className="text-xl font-black tracking-[0.22em]">KATANA SUSHI</p>
@@ -421,7 +439,7 @@ export function ReservationReceipt({ reservation, actions, paymentControls, show
 
         <div className="receipt-actions mt-5 flex flex-col gap-3 border-t border-dashed border-slate-300 pt-4 sm:flex-row sm:justify-end">
           {showPrintButton && (
-            <Button type="button" variant="outline" onClick={() => window.print()}>
+            <Button type="button" variant="outline" onClick={handlePrintReceipt}>
               <Printer className="h-4 w-4" /> Print Receipt
             </Button>
           )}

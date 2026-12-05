@@ -8,9 +8,8 @@ import { Dialog } from "./dialog";
 import { Select } from "./select";
 import { formatManilaDate, manilaDateKey, todayManilaDateKey } from "../../lib/dateTime";
 import { formatDateTime, humanizeEnum, shortRef } from "../../lib/display";
-import { getPrintProfile } from "../../print/printConfig";
 import { renderCateringReceipt } from "../../print/receiptTemplates";
-import { printReceiptDocument } from "../../pages/staff/pos/printLayout";
+import { printReceiptDocument, printReceiptElement } from "../../pages/staff/pos/printLayout";
 import "../../styles/staff-redesign.css";
 
 type ModalAction = {
@@ -61,6 +60,7 @@ type DetailTab = typeof detailTabs[number]["id"];
 export function ReservationDetailsModal({ open, title, reservation, actions, onPaymentRecorded, readOnly = false, onClose }: ReservationDetailsModalProps) {
   const [activeTab, setActiveTab] = useState<DetailTab>("overview");
   const bodyRef = useRef<HTMLDivElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
   const tabButtonRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const [activity, setActivity] = useState<NonNullable<ReservationReceiptData["activity"]>>([]);
   const [activityError, setActivityError] = useState<string | null>(null);
@@ -290,7 +290,26 @@ export function ReservationDetailsModal({ open, title, reservation, actions, onP
   function handlePrintReceipt() {
     if (!reservation) return;
     if (reservation.type !== "catering") {
-      window.print();
+      if (!dialogRef.current) {
+        setPrintError("The reservation details could not be prepared for printing.");
+        return;
+      }
+      const bookingId = reservation.reference ?? reservation.booking_id ?? reservation.reservation_id ?? reservation.id ?? "unknown";
+      const started = printReceiptElement({
+        key: `reservation:${bookingId}`,
+        title: `Reservation ${bookingId}`,
+        element: dialogRef.current,
+        onAfterPrint: () => setIsPrintingReceipt(false),
+        onError: (printFailure) => {
+          console.error("Reservation receipt printing failed", printFailure);
+          setIsPrintingReceipt(false);
+          setPrintError("The reservation receipt could not be prepared for printing. Please try again.");
+        }
+      });
+      if (started) {
+        setIsPrintingReceipt(true);
+        setPrintError(null);
+      }
       return;
     }
 
@@ -299,7 +318,6 @@ export function ReservationDetailsModal({ open, title, reservation, actions, onP
       key: `catering:${bookingId}`,
       title: `Catering receipt ${bookingId}`,
       content: renderCateringReceipt(reservation, {
-        profile: getPrintProfile(),
         totalPaid,
         remainingBalance,
         total: totalValue
@@ -340,7 +358,7 @@ export function ReservationDetailsModal({ open, title, reservation, actions, onP
     <div className="staff-details-backdrop fixed inset-0 z-[60] flex items-center justify-center bg-[#1c203073] p-4 backdrop-blur-[3px]" onMouseDown={(event) => {
       if (event.target === event.currentTarget) onClose();
     }}>
-      <div role="dialog" aria-modal="true" aria-labelledby="reservation-details-title" className="staff-details-dialog relative flex w-full flex-col overflow-hidden bg-white shadow-[0_30px_80px_rgba(0,0,0,0.6)] animate-[modal-pop_300ms_cubic-bezier(0.2,1,0.36,1)]">
+      <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby="reservation-details-title" className="staff-details-dialog relative flex w-full flex-col overflow-hidden bg-white shadow-[0_30px_80px_rgba(0,0,0,0.6)] animate-[modal-pop_300ms_cubic-bezier(0.2,1,0.36,1)]">
         <header className="staff-details-header" style={{ backgroundColor: "#1C1416", color: "#FFFFFF" }}>
           <div className="staff-details-decoration" aria-hidden="true" />
           <button type="button" aria-label="Close reservation details" className="staff-details-close" onClick={onClose}>×</button>

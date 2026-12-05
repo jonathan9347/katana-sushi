@@ -305,7 +305,6 @@ export function printDiningOrderSlip(
   options: {
     cashierName?: string;
     tableTotal?: number | null;
-    paperSize?: string;
     orderType?: string;
     customerName?: string | null;
     pickupTime?: string | null;
@@ -317,7 +316,7 @@ export function printDiningOrderSlip(
     onAfterPrint?: (slipCount: number) => void;
   } = {}
 ) {
-  const profile = getPrintProfile(options.paperSize);
+  const profile = getPrintProfile();
   const storedMetadata = getOrderSlipPrintMetadata(order.id);
   const slips = renderOrderSlipPages(order, {
     cashierName: options.cashierName,
@@ -339,7 +338,6 @@ export function printDiningOrderSlip(
     title: `Order ${order.order_number}`,
     content: "",
     pages: slips.pages,
-    paperSize: options.paperSize,
     onError: options.onError,
     onAfterPrint: () => options.onAfterPrint?.(slips.pages.length)
   });
@@ -1004,23 +1002,26 @@ export default function DiningService({
   }
 
   function printTicket(order: KitchenOrder) {
-    const ticket = window.open("", "_blank", "width=420,height=600");
-    if (!ticket) {
-      window.print();
-      return;
-    }
-    ticket.document.write(`
-      <html><head><title>${order.order_number}</title>
-        <style>body{font:16px Arial,sans-serif;margin:20px}h1{font-size:20px}li{margin:10px 0}</style>
-      </head><body>
-        <h1>Table ${order.dining_session.table.table_number}</h1>
-        <p>${order.order_type === "unlimited" ? "UNLIMITED" : "A LA CARTE"} · ${escapeHtml(shortRef(order.order_number))}</p>
-        <p>${formatTime(order.created_at)}</p><hr />
-        <ul>${order.items.map((item) => `<li>${item.quantity} × ${escapeHtml(item.name_snapshot)}</li>`).join("")}</ul>
-        <script>window.print();window.close();</script>
-      </body></html>
-    `);
-    ticket.document.close();
+    const items = order.items.map((item) =>
+      `<div class="item-row"><strong class="item-quantity">${item.quantity}x</strong><span class="item-name">${escapeHtml(item.name_snapshot)}</span></div>`
+    ).join("");
+    const content = `
+      <header class="receipt-header"><h1 class="receipt-title order-title">TABLE ${order.dining_session.table.table_number}</h1></header>
+      <h2 class="kitchen-station-title">${order.order_type === "unlimited" ? "UNLIMITED" : "A LA CARTE"}</h2>
+      <p class="slip-pair">${escapeHtml(shortRef(order.order_number))}</p>
+      <p class="reprint-label">${escapeHtml(formatTime(order.created_at))}</p>
+      <div class="heavy-divider"></div>
+      <section class="receipt-section">${items}</section>
+      <div class="receipt-feed" aria-hidden="true"></div>`;
+    printReceiptDocument({
+      key: `ticket:${order.id}`,
+      title: `Kitchen ticket ${order.order_number}`,
+      content,
+      onError: (error) => {
+        console.error("Kitchen ticket printing failed", error);
+        toast("The kitchen ticket could not be prepared for printing.", "error");
+      }
+    });
   }
 
   if (kitchenOnly) {

@@ -15,7 +15,6 @@ import { getApiErrorMessage } from "../../../lib/errors";
 import { formatCateringEventType } from "../../../lib/reservationDetails";
 import { formatCateringPackageSnapshots } from "../../../lib/cateringPackageSnapshot";
 import { humanizeEnum, shortRef } from "../../../lib/display";
-import { getPrintProfile } from "../../../print/printConfig";
 import { renderCateringReceipt } from "../../../print/receiptTemplates";
 import { printReceiptDocument } from "../../../pages/staff/pos/printLayout";
 
@@ -386,7 +385,6 @@ export default function CateringReservations() {
       key: `catering:${activeReservation.reference}`,
       title: `Catering receipt ${activeReservation.reference}`,
       content: renderCateringReceipt(activeReservation, {
-        profile: getPrintProfile(),
         totalPaid,
         remainingBalance,
         total

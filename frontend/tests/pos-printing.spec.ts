@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { renderCateringReceipt, renderOrderSlipPages } from "../src/print/receiptTemplates";
 import { RECEIPT_LOGO_DATA_URL } from "../src/print/receiptLogo";
-import { expectPrintLinesWithin32, finishReceiptPrint } from "./printAssertions";
+import { finishReceiptPrint } from "./printAssertions";
 
 const committedOrder = {
   id: "order-1",
@@ -134,7 +134,7 @@ test("embedded receipt logo decodes in the browser", async ({ page }) => {
   expect(width).toBe(384);
 });
 
-test("printer test slip prints in a hidden iframe with the selected paper profile", async ({ page }) => {
+test("printer test slip uses the device's 48 mm large dark profile", async ({ page }) => {
   await setUp(page);
   await page.route("**/api/**", async (route) => {
     const url = new URL(route.request().url());
@@ -154,29 +154,67 @@ test("printer test slip prints in a hidden iframe with the selected paper profil
   const printFrame = page.locator('iframe[data-receipt-print-frame="true"]');
   await expect(printFrame).toHaveAttribute("title", "Printer test slip");
   const content = page.frameLocator('iframe[data-receipt-print-frame="true"]');
-  const printContent = await content.locator(".plain-lines").textContent() ?? "";
-  await expectPrintLinesWithin32(content);
-  const printLines = printContent.split("\n");
-  const edgeLine = `|${"-".repeat(30)}|`;
-  expect(printLines).toContain("12345678901234567890123456789012");
-  expect(printLines.filter((line) => line === edgeLine)).toHaveLength(2);
-  expect(printContent).toContain("Paper width: 58mm");
-  expect(printContent).toContain("Printable area: 48 mm");
-  expect(printContent).toContain("ORDER SLIP - NOT A RECEIPT");
-  expect(printContent).toContain("BILL SLIP - NOT A RECEIPT");
-  expect(printContent).toContain("SAMPLE SUSHI");
-  expect(printContent).toContain("RECEIPT");
-  expect(printContent).toContain("PAID");
-  expect(printContent).not.toMatch(/address|\bTIN\b|official receipt|\binvoice\b/i);
+  const printContent = await content.locator(".receipt").innerText();
+  expect(printContent).toContain("PRINTER TEST SLIP");
+  expect(printContent).toContain("PAPER WIDTH\n48 mm");
+  expect(printContent).toContain("PRINTABLE WIDTH\n44 mm");
+  expect(printContent).toContain("TEXT SIZE\nlarge");
+  expect(printContent).toContain("DARKNESS\ndark");
+  expect(printContent).toContain("California Roll");
+  expect(printContent).toContain("Iced Tea");
 
   const printStyle = (await content.locator("style").allTextContents()).join("\n");
-  expect(printStyle).toMatch(/@page\s*\{\s*size:\s*58mm \d+mm; margin: 0;\s*\}/);
-  const layout = await content.locator(".plain-lines").evaluate((element) => ({
+  expect(printStyle).toMatch(/@page\s*\{\s*size:\s*48mm auto; margin: 0;\s*\}/);
+  const layout = await content.locator(".receipt").evaluate((element) => ({
     width: element.getBoundingClientRect().width,
-    fontSize: Number.parseFloat(getComputedStyle(element).fontSize)
+    fontSize: Number.parseFloat(getComputedStyle(element.parentElement ?? element).fontSize),
+    color: getComputedStyle(element.querySelector(".receipt-title") ?? element).color
   }));
-  expect(layout.width).toBeLessThanOrEqual((48 * 96) / 25.4 + 0.1);
-  expect(layout.fontSize).toBe(10);
+  expect(layout.width).toBeCloseTo((48 * 96) / 25.4, 1);
+  expect(layout.fontSize).toBe(14);
+  expect(layout.color).toBe("rgb(0, 0, 0)");
+  await finishReceiptPrint(page);
+});
+
+test("printing settings are stored on this device and update the live preview", async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem("katana_token", "playwright-token");
+    localStorage.setItem("katana_role", "admin");
+    localStorage.setItem("katana_user", JSON.stringify({
+      id: "admin-1",
+      email: "admin@example.test",
+      name: "Test Admin",
+      role: "admin"
+    }));
+    window.print = () => {
+      window.parent.document.body.setAttribute("data-print-requested", "true");
+      window.parent.document.body.setAttribute("data-print-count", "1");
+    };
+  });
+  await page.route("**/api/**", async (route) => {
+    await route.fulfill({ json: {} });
+  });
+
+  await page.goto("/staff/settings");
+  await page.getByRole("tab", { name: "Printing" }).click();
+  await expect(page.getByRole("heading", { name: "Printing", exact: true })).toBeVisible();
+  await expect(page.getByTitle("Printer test slip live preview")).toBeVisible();
+  await page.getByLabel("Paper width").selectOption("58");
+  await page.getByLabel("Text size").selectOption("extra-large");
+  await page.getByLabel("Print darkness").selectOption("extra-dark");
+
+  await expect.poll(() => page.evaluate(() => JSON.parse(
+    localStorage.getItem("katana.pos.print-settings.v1") ?? "{}"
+  ))).toEqual({ paperWidthMm: 58, textSize: "extra-large", darkness: "extra-dark" });
+  const preview = page.frameLocator('iframe[title="Printer test slip live preview"]');
+  await expect(preview.locator(".receipt")).toContainText("PAPER WIDTH");
+  await expect(preview.locator(".receipt")).toContainText("58 mm");
+  await expect(preview.locator("body")).toHaveCSS("font-size", "16px");
+  await expect(preview.locator("body")).toHaveCSS("-webkit-text-stroke-width", "0.15px");
+
+  await page.getByRole("button", { name: "Print test slip" }).click();
+  await expect(page.locator("body")).toHaveAttribute("data-print-requested", "true");
+  await expect(page.locator('iframe[data-receipt-print-frame="true"]')).toHaveCount(1);
   await finishReceiptPrint(page);
 });
 

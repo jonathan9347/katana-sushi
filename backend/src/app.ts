@@ -136,6 +136,8 @@ app.use((req, res, next) => {
   ) {
     res.once("finish", () => posProductsCache.invalidate());
   }
+  next();
+});
 app.set("json replacer", (_key: string, value: unknown) => {
   if (typeof value !== "bigint") return value;
   const numericValue = Number(value);

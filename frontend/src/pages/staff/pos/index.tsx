@@ -9,9 +9,9 @@ import { getApiErrorMessage } from "../../../lib/errors";
 import { retryIdempotentUpdate, runIdempotentRequest } from "../../../lib/safeApiRequest";
 import { defaultSystemSettings, fetchSystemSettings, type SystemSettings } from "../../../lib/systemSettings";
 import { useToast } from "../../../hooks/useToast";
-import { formatDateTime, shortRef } from "../../../lib/display";
+import { shortRef } from "../../../lib/display";
 import { getPrintProfile } from "../../../print/printConfig";
-import { renderBillSlip, renderPaidReceipt } from "../../../print/receiptTemplates";
+import { renderBillSlip, renderPaidReceipt, renderPrinterTestSlip } from "../../../print/receiptTemplates";
 import { Button } from "../../../components/ui/button";
 import { Dialog } from "../../../components/ui/dialog";
 import DiningService, {
@@ -20,7 +20,7 @@ import DiningService, {
   saveOrderSlipPrintMetadata,
   type CommittedDiningOrder
 } from "./DiningService";
-import { printPlainLines, printReceiptDocument } from "./printLayout";
+import { printReceiptDocument } from "./printLayout";
 import UnlimitedTimer from "../../../components/pos/UnlimitedTimer";
 import PosOrderBuilder from "./PosOrderBuilder";
 import PosHeader from "./PosHeader";
@@ -902,7 +902,6 @@ export default function PosPage() {
           cashierName: currentCashierName(),
           orderType: "PICKUP",
           customerName: transaction.customer_name,
-          paperSize: systemSettings.receipt_paper_size,
           onError: (error) => {
             console.error("Pickup order slip printing failed", error);
             toast("Pickup order completed, but the order slip could not be printed.", "error");
@@ -1057,7 +1056,6 @@ export default function PosPage() {
           cashierName: currentCashierName(),
           orderType: input.orderType === "unlimited" ? "UNLIMITED" : "A LA CARTE",
           tableTotal,
-          paperSize: systemSettings.receipt_paper_size,
           onError: (error) => {
             console.error("Dine-in order printing failed", error);
             toast(`Order ${shortRef(order.order_number)} was saved, but printing failed. Please retry the print.`, "error");
@@ -1118,7 +1116,6 @@ export default function PosPage() {
         cashierName: currentCashierName(),
         orderType: "TAKEOUT",
         customerName: pending.customerName,
-        paperSize: systemSettings.receipt_paper_size,
         onError: (error) => {
           printErrorOccurred = true;
           console.error("Takeout order slip printing failed", error);
@@ -1159,58 +1156,21 @@ export default function PosPage() {
   }
 
   function handlePrintTestSlip() {
-    const ruler = "12345678901234567890123456789012";
-    const edgeLine = `|${"-".repeat(30)}|`;
     try {
-      printPlainLines("Printer test slip", [
-        "PRINTER TEST SLIP",
-        "Paper width: " + systemSettings.receipt_paper_size,
-        "Printable area: 48 mm",
-        ruler,
-        edgeLine,
-        edgeLine,
-        "",
-        "ORDER SLIP - NOT A RECEIPT",
-        "Table: 4",
-        "Order: DEMO-ORDER-001",
-        `Date: ${formatDateTime(new Date("2026-11-25T13:00:00+08:00"))}`,
-        "Cashier: Demo Cashier",
-        "1 x Sample Roll",
-        "Amount: PHP 250.00",
-        "This order total: PHP 250.00",
-        "Table total so far: PHP 500.00",
-        "",
-        "BILL SLIP - NOT A RECEIPT",
-        "Table: 4",
-        "A LA CARTE ITEMS",
-        "1 x Sample Roll",
-        "A la carte subtotal: PHP 250.00",
-        "UNLIMITED PACKAGES",
-        "2 heads x PHP 500.00",
-        "Unlimited subtotal: PHP 1,000.00",
-        "ADD-ONS: PHP 100.00",
-        "LEFTOVER FEES: PHP 50.00",
-        "Senior/PWD: -PHP 50.00",
-        "TOTAL TO PAY: PHP 1,350.00",
-        "",
-        "SAMPLE SUSHI",
-        "RECEIPT",
-        "PAID",
-        "Receipt no: DEMO-RECEIPT-001",
-        `Date: ${formatDateTime(new Date("2026-11-25T13:00:00+08:00"))}`,
-        "1 x Sample Roll: PHP 250.00",
-        "TOTAL PAID: PHP 250.00",
-        "Payment: CASH",
-        "Amount received: PHP 300.00",
-        "Change: PHP 50.00",
-        "Thank you!"
-      ], systemSettings.receipt_paper_size, undefined, (error) => {
-        console.error("Printer test slip failed", error);
-        toast("The printer test slip could not be prepared.");
+      const profile = getPrintProfile();
+      const started = printReceiptDocument({
+        key: "pos:printer-test",
+        title: "Printer test slip",
+        content: renderPrinterTestSlip(profile),
+        onError: (error) => {
+          console.error("Printer test slip failed", error);
+          toast("The printer test slip could not be prepared.", "error");
+        }
       });
+      if (!started) toast("A print job is already in progress.", "error");
     } catch (error) {
       console.error("Printer test slip failed", error);
-      toast("The printer test slip could not be prepared.");
+      toast("The printer test slip could not be prepared.", "error");
     }
   }
 
@@ -1227,7 +1187,7 @@ export default function PosPage() {
 
     try {
       setBillPrintPending(true);
-      const started = printBillSlip(preview, systemSettings.receipt_paper_size, () => {
+      const started = printBillSlip(preview, () => {
         if (reprint) {
           setBillPrintPending(false);
           toast("Bill printed");
@@ -1364,7 +1324,6 @@ export default function PosPage() {
       const started = printDiningOrderSlip(order, true, {
         cashierName: currentCashierName(),
         tableTotal,
-        paperSize: systemSettings.receipt_paper_size,
         onUnassignedStation: (itemCount) => toast(
           `${itemCount} item${itemCount === 1 ? "" : "s"} ${itemCount === 1 ? "has" : "have"} no kitchen station. Set the station in Menu products.`,
           "warning"
@@ -2311,15 +2270,13 @@ function TotalLine({ label, value, strong = false }: { label: string; value: num
 
 function printBillSlip(
   preview: DiningCheckoutPreview,
-  paperSize: string,
   afterPrint: () => void,
   onError: (error: unknown) => void
 ) {
   return printReceiptDocument({
     key: `bill:${preview.session_id}`,
     title: `Bill slip, table ${preview.table_number}`,
-    content: renderBillSlip(preview, { profile: getPrintProfile(paperSize) }),
-    paperSize,
+    content: renderBillSlip(preview),
     onAfterPrint: afterPrint,
     onError
   });
@@ -2331,12 +2288,10 @@ function printReceipt(
   onError: (error: unknown) => void
 ) {
   try {
-    const profile = getPrintProfile(settings.receipt_paper_size);
     return printReceiptDocument({
       key: `paid:${transaction.transaction_number}`,
       title: `Receipt ${transaction.transaction_number}`,
-      content: renderPaidReceipt(transaction, { footer: settings.receipt_footer, profile }),
-      paperSize: settings.receipt_paper_size,
+      content: renderPaidReceipt(transaction, { footer: settings.receipt_footer }),
       onError
     });
   } catch (error) {

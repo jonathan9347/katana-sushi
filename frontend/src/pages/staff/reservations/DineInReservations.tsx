@@ -15,7 +15,6 @@ import { formatManilaDate, formatManilaDateTime, formatTime12, manilaDateKey, to
 import { humanizeEnum, shortRef } from "../../../lib/display";
 import { useToast } from "../../../hooks/useToast";
 import type { KitchenStation } from "../../../lib/kitchenStation";
-import { defaultSystemSettings, fetchSystemSettings } from "../../../lib/systemSettings";
 import { printDiningOrderSlip, type CommittedDiningOrder } from "../pos/DiningService";
 import "../../../styles/staff-redesign.css";
 
@@ -331,10 +330,6 @@ export default function DineInReservations() {
     enabled: currentView === "pickup",
     refetchInterval: 15_000
   });
-  const systemSettingsQuery = useQuery({
-    queryKey: ["system-settings"],
-    queryFn: fetchSystemSettings
-  });
   const pickupStatusMutation = useMutation({
     mutationFn: async (input: { order: PickupOrder; status: "preparing" | "ready" | "declined" }) => {
       await api.patch(`/api/admin/takeout/orders/${encodeURIComponent(input.order.order_number)}/status`, {
@@ -479,7 +474,6 @@ export default function DineInReservations() {
         customerName: order.customer_name,
         pickupTime,
         paymentNote: pickupPaymentNote(order),
-        paperSize: systemSettingsQuery.data?.receipt_paper_size ?? defaultSystemSettings.receipt_paper_size,
         onError: (error) => {
           printErrorOccurred = true;
           console.error("Pickup order slip printing failed", error);
