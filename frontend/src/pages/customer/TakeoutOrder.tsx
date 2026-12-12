@@ -456,7 +456,9 @@ export default function TakeoutOrder() {
           <span className="pickup-order-eyebrow"><ShoppingBag aria-hidden="true" /> Your order</span>
           <h2 id="pickup-order-title">Your pickup order</h2>
         </div>
-        <span className="pickup-item-count">{cartItemCount}</span>
+        <span className="pickup-item-count" aria-label={`${cartItemCount} ${cartItemCount === 1 ? "item" : "items"}`}>
+          {cartItemCount} {cartItemCount === 1 ? "item" : "items"}
+        </span>
       </header>
       <ol className="pickup-order-steps" aria-label="Pickup order progress">
         <li className={cart.length > 0 ? "is-complete" : "is-current"} aria-current={cart.length === 0 ? "step" : undefined}>

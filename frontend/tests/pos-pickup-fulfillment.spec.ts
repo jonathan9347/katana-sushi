@@ -147,7 +147,7 @@ test("cashier searches by order ID and completes preparing or ready pickups with
       await payment.getByLabel("Senior/PWD guest count").fill("3");
       await expect(payment.getByText("PHP 188.00")).toBeVisible();
     }
-    await payment.getByRole("button", { name: "Cash", exact: true }).click();
+    await expect(payment.getByRole("button", { name: "Cash", exact: true })).toHaveCount(0);
     await payment.getByLabel("Enter Amount Received").fill("250");
     if (orderId.includes("READY")) {
       await expect(payment.getByText("Change: PHP 62.00")).toBeVisible();

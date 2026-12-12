@@ -15,7 +15,7 @@ const squareFeatures = [
   },
   {
     title: "Secure your spot",
-    description: "Staff review every request. Pay in full now or at the restaurant after approval.",
+    description: "Staff review every request. Pay cash at the restaurant after approval.",
     icon: Clock
   }
 ];

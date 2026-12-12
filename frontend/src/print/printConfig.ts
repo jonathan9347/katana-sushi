@@ -18,7 +18,7 @@ export type PrintSettings = {
 };
 
 export const DEFAULT_PRINT_SETTINGS: PrintSettings = {
-  textSize: "slightly-larger"
+  textSize: "normal"
 };
 
 export type PrintProfile = {

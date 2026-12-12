@@ -128,7 +128,7 @@ export default function TakeoutOrders() {
                   <div className="text-right text-sm">
                     <p className="font-bold capitalize">{statusLabel(order.status)}</p>
                     <p className="mt-1 text-slate-600">Payment: {humanizeEnum(order.payment_status)}</p>
-                    <p className="text-slate-600">{order.payment_plan === "pay_now" ? humanizeEnum(order.payment_method ?? "online") : "Pay at pickup"}</p>
+                    <p className="text-slate-600">{order.payment_plan === "pay_now" ? humanizeEnum(order.payment_method ?? "cash") : "Pay at pickup"}</p>
                   </div>
                 </div>
                 {order.status === "ready" && (

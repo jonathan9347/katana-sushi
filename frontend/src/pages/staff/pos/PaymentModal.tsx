@@ -1,12 +1,10 @@
 import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
-import { Banknote, Landmark, LoaderCircle, Smartphone } from "lucide-react";
+import { LoaderCircle } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { Button } from "../../../components/ui/button";
 import { Dialog } from "../../../components/ui/dialog";
 import { api } from "../../../lib/api";
 import { blurPosInputOnEnter } from "./posInputKeyboard";
-
-type PaymentMethod = "cash" | "gcash" | "bank_transfer";
 
 type DiscountPreview = {
   subtotal: number;
@@ -26,7 +24,7 @@ type PaymentModalProps = {
   previewRequest: { url: string; body: Record<string, unknown> } | null;
   onClose: () => void;
   onConfirm: (payment: {
-    paymentMethod: PaymentMethod;
+    paymentMethod: "cash";
     cashReceived?: number;
     applyDiscount: boolean;
     guestCount: number;
@@ -34,10 +32,7 @@ type PaymentModalProps = {
   }) => void;
 };
 
-const comingSoonTitle = "Coming soon - Online payments will be available in future update";
-
 export default function PaymentModal({ open, total, tableName = null, pending, previewRequest, onClose, onConfirm }: PaymentModalProps) {
-  const [method, setMethod] = useState<PaymentMethod>("cash");
   const [cashReceived, setCashReceived] = useState("");
   const [applyDiscount, setApplyDiscount] = useState(false);
   const [guestCount, setGuestCount] = useState("1");
@@ -71,14 +66,12 @@ export default function PaymentModal({ open, total, tableName = null, pending, p
   const amountDue = preview?.total ?? total;
   const cashValue = Number(cashReceived);
   const changeDue = useMemo(() => Math.max(cashValue - amountDue, 0), [cashValue, amountDue]);
-  const canConfirm = method === "cash"
-    && cashValue >= amountDue
+  const canConfirm = cashValue >= amountDue
     && !previewQuery.isLoading
     && !previewQuery.isError
     && Boolean(preview);
   useEffect(() => {
     if (open) {
-      setMethod("cash");
       setCashReceived("");
       setApplyDiscount(false);
       setGuestCount("1");
@@ -89,13 +82,12 @@ export default function PaymentModal({ open, total, tableName = null, pending, p
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
 
-    if (!method || !canConfirm) {
+    if (!canConfirm) {
       return;
     }
-
     onConfirm({
-      paymentMethod: method,
-      cashReceived: method === "cash" ? cashValue : undefined,
+      paymentMethod: "cash",
+      cashReceived: cashValue,
       applyDiscount,
       guestCount: Number(guestCount),
       seniorPwdCount: Number(seniorPwdCount)
@@ -144,36 +136,25 @@ export default function PaymentModal({ open, total, tableName = null, pending, p
           />
         )}
 
-        <section className="grid gap-3">
-          <h3 className="text-sm font-semibold uppercase text-slate-500">Payment Method</h3>
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-            <PaymentChoice active={method === "cash"} label="Cash" icon={<Banknote />} onClick={() => setMethod("cash")} />
-            <DisabledChoice label="GCash" icon={<Smartphone />} />
-            <DisabledChoice label="BPI (Bank Transfer)" icon={<Landmark />} />
-          </div>
+        <section className="grid gap-3 rounded-md border border-slate-200 p-4">
+          <label className="grid gap-1 text-sm font-medium text-slate-700">
+            <span>Enter Amount Received</span>
+            <input
+              ref={cashReceivedInputRef}
+              autoFocus
+              className="h-12 rounded-md border border-slate-300 px-3 text-lg outline-none focus:border-red-700 focus:ring-2 focus:ring-red-100"
+              inputMode="decimal"
+              min={amountDue}
+              step="0.01"
+              type="number"
+              enterKeyHint="done"
+              value={cashReceived}
+              onChange={(event) => setCashReceived(event.target.value)}
+              onKeyDown={(event) => blurPosInputOnEnter(event, scrollPaymentControlsIntoView)}
+            />
+          </label>
+          <p className="text-lg font-semibold text-slate-950">Change: PHP {changeDue.toFixed(2)}</p>
         </section>
-
-        {method === "cash" && (
-          <section className="grid gap-3 rounded-md border border-slate-200 p-4">
-            <label className="grid gap-1 text-sm font-medium text-slate-700">
-              <span>Enter Amount Received</span>
-              <input
-                ref={cashReceivedInputRef}
-                autoFocus
-                className="h-12 rounded-md border border-slate-300 px-3 text-lg outline-none focus:border-red-700 focus:ring-2 focus:ring-red-100"
-                inputMode="decimal"
-                min={amountDue}
-                step="0.01"
-                type="number"
-                enterKeyHint="done"
-                value={cashReceived}
-                onChange={(event) => setCashReceived(event.target.value)}
-                onKeyDown={(event) => blurPosInputOnEnter(event, scrollPaymentControlsIntoView)}
-              />
-            </label>
-            <p className="text-lg font-semibold text-slate-950">Change: PHP {changeDue.toFixed(2)}</p>
-          </section>
-        )}
 
         <div ref={paymentActionsRef} className="flex justify-end gap-3">
           <Button className="min-h-11" type="button" variant="outline" onClick={onClose}>
@@ -261,45 +242,5 @@ function TotalLine({ label, value, strong = false }: { label: string; value: num
       <span>{label}</span>
       <span>PHP {value.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
     </div>
-  );
-}
-
-function PaymentChoice({
-  active,
-  icon,
-  label,
-  onClick
-}: {
-  active: boolean;
-  icon: JSX.Element;
-  label: string;
-  onClick: () => void;
-}) {
-  return (
-    <button
-      className={`flex min-h-24 items-center justify-center gap-3 rounded-md border p-4 text-lg font-semibold transition ${
-        active ? "border-red-700 bg-red-50 text-red-800" : "border-slate-300 bg-white text-slate-900 hover:bg-slate-50"
-      }`}
-      type="button"
-      onClick={onClick}
-    >
-      <span className="h-6 w-6">{icon}</span>
-      {label}
-    </button>
-  );
-}
-
-function DisabledChoice({ icon, label }: { icon: JSX.Element; label: string }) {
-  return (
-    <button
-      className="flex min-h-24 cursor-not-allowed flex-col items-center justify-center gap-2 rounded-md border border-slate-200 bg-slate-100 p-3 text-sm font-semibold text-slate-500 opacity-50 grayscale"
-      disabled
-      title={comingSoonTitle}
-      type="button"
-    >
-      <span className="h-6 w-6">{icon}</span>
-      <span>{label}</span>
-      <span className="text-xs font-medium">Soon</span>
-    </button>
   );
 }

@@ -76,6 +76,7 @@ type Props = {
   onRemoveItem: (productId: string, diningOrderType?: CartItem["diningOrderType"]) => void;
   onDecrementItem: (productId: string, diningOrderType?: CartItem["diningOrderType"]) => void;
   customerName: string;
+  customerNameInvalid?: boolean;
   onCustomerNameChange: (name: string) => void;
   lastCommittedOrderNumber?: string | null;
   onReprintLastOrder?: () => void;
@@ -219,6 +220,7 @@ export default function PosOrderBuilder({
   onAddItem,
   onDecrementItem,
   customerName,
+  customerNameInvalid = false,
   onCustomerNameChange,
   lastCommittedOrderNumber = null,
   onReprintLastOrder,
@@ -868,20 +870,29 @@ export default function PosOrderBuilder({
               </div>
             )}
             {customerType === "new_customer" && customerService === "takeout" && (
-              <label className="pos-cart-customer">
-                <span className="sr-only">Customer name</span>
-                <UserRound aria-hidden="true" />
-                <input
-                  aria-label="Customer name"
-                  inputMode="text"
-                  enterKeyHint="done"
-                  placeholder="Customer name (optional)"
-                  value={customerName}
-                  readOnly={takeoutLocked}
-                  onChange={(event) => onCustomerNameChange(event.target.value)}
-                  onKeyDown={blurPosInputOnEnter}
-                />
-              </label>
+              <>
+                <label className="pos-cart-customer">
+                  <span className="sr-only">Customer name or order no. (optional)</span>
+                  <UserRound aria-hidden="true" />
+                  <input
+                    aria-label="Customer name or order no. (optional)"
+                    aria-invalid={customerNameInvalid || undefined}
+                    aria-describedby={customerNameInvalid ? "takeout-order-number-hint" : undefined}
+                    inputMode="text"
+                    enterKeyHint="done"
+                    placeholder="Customer name or order no. (optional)"
+                    value={customerName}
+                    readOnly={takeoutLocked}
+                    onChange={(event) => onCustomerNameChange(event.target.value)}
+                    onKeyDown={blurPosInputOnEnter}
+                  />
+                </label>
+                {customerNameInvalid && (
+                  <p id="takeout-order-number-hint" className="text-xs text-red-700" role="alert">
+                    Order no. is 1 to 99, or type a name
+                  </p>
+                )}
+              </>
             )}
 
             {isPickup ? (

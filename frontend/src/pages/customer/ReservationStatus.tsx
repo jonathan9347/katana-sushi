@@ -1,19 +1,11 @@
 import { CSSProperties, FormEvent, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
-import { ArrowLeft, ArrowRight, CalendarPlus, Check, CheckCircle2, Clock3, CreditCard, LoaderCircle, Search, XCircle, ReceiptText, ShoppingBag, Star } from "lucide-react";
+import { ArrowLeft, ArrowRight, CalendarPlus, Check, CheckCircle2, Clock3, LoaderCircle, Search, XCircle, ReceiptText, ShoppingBag, Star } from "lucide-react";
 import { api } from "../../lib/api";
 import { formatManilaDate, formatManilaDateTime, formatTime12, manilaDateKey, todayManilaDateKey } from "../../lib/dateTime";
 import { formatCateringEventType } from "../../lib/reservationDetails";
 import { formatCateringPackageSnapshots } from "../../lib/cateringPackageSnapshot";
 import { humanizeEnum } from "../../lib/display";
-import { getApiErrorMessage } from "../../lib/errors";
-import {
-  createPaymentIntent,
-  formatPayMongoMethods,
-  paymentPagePath,
-  usePaymentConfig,
-  verifyPayment
-} from "../../lib/payment";
 import "./ReservationStatus.css";
 
 type StatusResult = {
@@ -27,6 +19,10 @@ type StatusResult = {
   mobilization_fee?: number;
   total_price?: number | null;
   payment_plan?: string;
+  review_status?: string | null;
+  payment_plan_percent?: number | null;
+  required_payment_amount?: number | null;
+  amount_due_to_confirm?: number | null;
   downpayment_status?: string;
   initial_payment_due?: number;
   downpayment_amount?: number;
@@ -48,6 +44,14 @@ type StatusResult = {
   is_catering?: boolean;
 };
 
+function formatCurrency(value: number) {
+  return new Intl.NumberFormat("en-PH", {
+    style: "currency",
+    currency: "PHP",
+    minimumFractionDigits: 2
+  }).format(value);
+}
+
 export default function ReservationStatus() {
   const [searchParams] = useSearchParams();
   const [bookingId, setBookingId] = useState(searchParams.get("bookingId") ?? "");
@@ -61,10 +65,6 @@ export default function ReservationStatus() {
   const homeButtonRef = useRef<HTMLButtonElement>(null);
   const homeTimersRef = useRef<number[]>([]);
   const navigate = useNavigate();
-  const paymentConfigQuery = usePaymentConfig();
-  const hostedCheckout = paymentConfigQuery.data?.hostedCheckout === true;
-  const paymentMethod = hostedCheckout ? "paymongo" as const : "cash" as const;
-  const [isPaying, setIsPaying] = useState(false);
 
   useEffect(() => () => homeTimersRef.current.forEach(window.clearTimeout), []);
 
@@ -155,93 +155,6 @@ export default function ReservationStatus() {
     }
   }
 
-  async function payCateringBalance(stage: "initial" | "balance") {
-    if (!result?.is_catering) {
-      return;
-    }
-    const reference = bookingId.trim();
-    const amount = stage === "initial"
-      ? Number(result.initial_payment_due ?? 0)
-      : Number(result.remaining_balance ?? 0);
-    if (!reference || !Number.isFinite(amount) || amount <= 0) {
-      setMessage("There is no payment due for this booking.");
-      return;
-    }
-    if (stage === "balance" && (!result.date || manilaDateKey(result.date) <= todayManilaDateKey())) {
-      setMessage("The remaining catering balance must be paid before the event date.");
-      return;
-    }
-
-    setIsPaying(true);
-    setMessage("");
-    try {
-      const purpose = stage === "initial"
-        ? result.payment_plan === "full_payment" ? "full_payment" : "downpayment"
-        : "balance";
-
-      if (hostedCheckout) {
-        // PayMongo: the server sets the amount, reuses an open payment, and records the payment itself.
-        const checkout = await createPaymentIntent({
-          amount,
-          paymentMethod: "paymongo",
-          bookingId: reference,
-          reservationType: "catering",
-          purpose
-        });
-        if (checkout.alreadyPaid) {
-          await checkStatus();
-          return;
-        }
-        if (!checkout.success || !checkout.referenceId) {
-          throw new Error(checkout.message || "Unable to open the payment page.");
-        }
-        navigate(paymentPagePath(checkout.referenceId));
-        return;
-      }
-
-      const intent = await createPaymentIntent({
-        amount,
-        paymentMethod,
-        bookingId: reference,
-        reservationType: "catering",
-        purpose,
-        idempotencyKey: stage === "initial"
-          ? `customer:${reference}:${purpose}:${paymentMethod}:${amount.toFixed(2)}`
-          : `customer:${reference}:balance:${paymentMethod}:${amount.toFixed(2)}`,
-        description: stage === "initial"
-          ? `${purpose === "full_payment" ? "Package payment" : "Package downpayment"} for catering ${reference}`
-          : `Remaining balance for catering ${reference}`
-      });
-      if (!intent.success) {
-        throw new Error(intent.message || "Unable to start payment.");
-      }
-      const verification = await verifyPayment({
-        referenceId: intent.referenceId,
-        bookingId: reference,
-        gatewayData: { amount, paymentMethod, purpose, reservationType: "catering" }
-      });
-      if (!verification.success || verification.status !== "paid") {
-        throw new Error(verification.message || "Payment verification failed.");
-      }
-      if (stage === "initial") {
-        await api.post(`/api/catering/reservations/${encodeURIComponent(reference)}/record-initial-payment`, {
-          payment_transaction_id: verification.transactionId,
-          payment_method: paymentMethod
-        });
-      } else {
-        await api.post(`/api/catering/reservations/${encodeURIComponent(reference)}/pay-remaining`, {
-          payment_transaction_id: verification.transactionId,
-          payment_method: paymentMethod
-        });
-      }
-      await checkStatus();
-    } catch (error) {
-      setMessage(getApiErrorMessage(error, "Payment could not be completed. Refresh the booking status and retry."));
-    } finally {
-      setIsPaying(false);
-    }
-  }
-
   useEffect(() => {
     if (bookingId) {
       void checkStatus();
@@ -283,11 +196,15 @@ export default function ReservationStatus() {
                 : "Status"
       : result.is_catering
         ? result.status === "pending_approval"
-          ? "Waiting for approval"
+          ? result.review_status === "contacted" ? "Awaiting cash payment" : "Waiting for staff review"
           : result.status === "approved"
             ? "Approved"
             : result.status === "confirmed"
-              ? "Table confirmed"
+                ? "Booking confirmed"
+                : ["in_progress", "preparing", "pending_final_payment"].includes(result.status)
+                  ? "Event in progress"
+                  : result.status === "completed"
+                    ? "Event complete"
               : "Status"
         : result.status === "confirmed"
           ? "Table confirmed"
@@ -303,8 +220,16 @@ export default function ReservationStatus() {
           : "Your order is being processed."
       : result.is_catering
         ? result.status === "pending_approval"
-          ? "We received your 50% payment. Staff is reviewing your request."
-          : "Your event request is confirmed."
+          ? result.review_status === "contacted"
+            ? "Staff have reviewed your booking. Follow their instructions to arrange cash payment outside the system."
+            : "We received your request. Staff will review it and contact you to arrange cash payment outside the system."
+          : ["confirmed", "approved"].includes(result.status)
+            ? "Your booking is confirmed. Staff will contact you about any remaining balance."
+            : ["in_progress", "preparing", "pending_final_payment"].includes(result.status)
+              ? "Your event is in progress. Any remaining balance must be paid before the event can be completed."
+              : result.status === "completed"
+                ? "Your event booking is complete."
+                : "Your event request status is up to date."
         : result.status === "confirmed"
           ? "Your table is reserved."
           : "We received your request."
@@ -314,7 +239,7 @@ export default function ReservationStatus() {
     ? result.is_takeout
       ? ["Received", "Approved", "Ready", "Picked up"]
       : result.is_catering
-        ? ["Request sent", "In review", "Approved", "Event day"]
+        ? ["Request sent", "Staff review", "Cash payment", "Event day"]
         : ["Requested", "Confirmed", "Dined"]
     : [];
 
@@ -331,11 +256,13 @@ export default function ReservationStatus() {
               : 0
       : result.is_catering
         ? result.status === "pending_approval"
-          ? 1
+          ? result.review_status === "contacted" ? 2 : 1
           : result.status === "approved"
             ? 2
             : result.status === "confirmed"
               ? 2
+              : ["in_progress", "preparing", "pending_final_payment", "completed"].includes(result.status)
+                ? 3
               : 0
         : result.status === "confirmed"
           ? 1
@@ -367,6 +294,7 @@ export default function ReservationStatus() {
         ? [
             { label: "Event type", value: result.event_type ? formatCateringEventType(result.event_type, result.event_type_other) : "—" },
             { label: "Date & time", value: result.date && result.time ? `${formatManilaDate(result.date)} · ${formatTime12(result.time)}` : "—" },
+            { label: "Payment plan", value: result.payment_plan_percent ? `Pay ${result.payment_plan_percent}%` : result.payment_plan === "full_payment" ? "Pay 100%" : result.payment_plan ? "Pay 50%" : "—" },
             { label: "Package", value: result.package_name ?? "—", fullWidth: true }
           ]
         : [
@@ -385,32 +313,22 @@ export default function ReservationStatus() {
         ]
       : result.is_catering
         ? [
-            { label: "Package total", value: result.package_total != null ? `₱${result.package_total.toFixed(2)}` : "—" },
-            { label: "Paid so far", value: result.net_paid != null ? `₱${result.net_paid.toFixed(2)}` : "—" },
-            { label: "Balance due", value: result.remaining_balance != null ? `₱${result.remaining_balance.toFixed(2)}` : "—", strong: true, red: true }
+            { label: "Total", value: result.total_price != null ? formatCurrency(result.total_price) : result.package_total != null ? formatCurrency(result.package_total) : "—" },
+            { label: "Amount required to confirm", value: result.required_payment_amount != null ? formatCurrency(Number(result.required_payment_amount)) : "To be confirmed by staff" },
+            { label: "Amount recorded", value: result.net_paid != null ? formatCurrency(Number(result.net_paid)) : formatCurrency(0) },
+            { label: "Current balance", value: result.remaining_balance != null ? formatCurrency(Number(result.remaining_balance)) : "—", strong: true, red: true }
           ]
         : []
     : [];
 
-  const todayKey = todayManilaDateKey();
-  const onlinePayment = hostedCheckout && result?.is_catering
-    ? result.status === "pending_approval" && result.downpayment_status !== "paid" && Number(result.initial_payment_due ?? 0) > 0
-      ? { stage: "initial" as const, amount: Number(result.initial_payment_due), label: result.payment_plan === "full_payment" ? "Pay package in full" : "Pay 50% downpayment" }
-      : ["approved", "confirmed"].includes(result.status) &&
-          Number(result.remaining_balance ?? 0) > 0 &&
-          Boolean(result.date) &&
-          manilaDateKey(result.date as string) > todayKey
-        ? { stage: "balance" as const, amount: Number(result.remaining_balance), label: "Pay remaining balance" }
-        : null
-    : null;
-
   const venueDetails = result && result.is_catering
     ? [
         result.venue_type ? ["Venue address", result.venue_type] : null,
-        result.total_price != null ? ["Approved total", `₱${result.total_price.toFixed(2)}`] : null,
+        result.total_price != null ? ["Approved total", formatCurrency(result.total_price)] : null,
         result.payment_plan ? ["Payment choice", result.payment_plan === "full_payment" ? "100% of package total" : "50% of package total"] : null,
         result.full_payment_paid !== undefined ? ["Full payment status", result.full_payment_paid ? "Paid" : "Not yet paid"] : null,
         result.package_name ? ["Package details", result.package_name] : null,
+        ...formatCateringPackageSnapshots(result.package_snapshot).map((snapshot, index) => [`Package item ${index + 1}`, snapshot]),
         result.special_requests ? ["Special requests", result.special_requests] : null,
         result.rejected_reason ? ["Reason", result.rejected_reason] : null
       ].filter(Boolean) as Array<[string, string]>
@@ -487,7 +405,6 @@ export default function ReservationStatus() {
               <div className="booking-info-tile"><span>Payment</span><b>{isPaid ? "Paid" : "Unpaid"}</b><small>{isPaid ? "Settled at pickup" : "Pay at pickup"}</small></div>
             </div> : <div className="booking-info-tiles booking-info-tiles-general">{detailPairs.map((detail) => <div key={detail.label} className={`booking-info-tile ${detail.fullWidth ? "booking-tile-wide" : ""}`}><span>{detail.label}</span><b>{detail.value}</b></div>)}</div>}
             {paymentRows.length > 0 && <div className="booking-receipt-card">{paymentRows.map((row, index) => <div key={row.label} className={index === paymentRows.length - 1 ? "booking-receipt-total" : ""}><span>{row.label}</span><b>{row.value}</b></div>)}</div>}
-            {onlinePayment && <div className="booking-online-payment"><button type="button" onClick={() => void payCateringBalance(onlinePayment.stage)} disabled={isPaying}>{isPaying ? <LoaderCircle className="animate-spin"/> : <CreditCard/>}{isPaying ? "Opening payment..." : `${onlinePayment.label} · ₱${onlinePayment.amount.toFixed(2)}`}</button><p>{formatPayMongoMethods(paymentConfigQuery.data?.methods ?? []) || "QR Ph, card, GCash, or Maya"} via PayMongo{paymentConfigQuery.data?.testMode ? " · test mode" : ""}</p></div>}
             {result.is_catering && venueDetails.length > 0 && <details className="booking-more-details"><summary>Venue and more details</summary><div>{venueDetails.map(([label, value]) => <p key={label}><span>{label}</span><b>{value}</b></p>)}</div></details>}
             <Link className="booking-another-link" to="/reserve"><CalendarPlus aria-hidden="true"/>Make another reservation<ArrowRight aria-hidden="true"/></Link>
           </article>

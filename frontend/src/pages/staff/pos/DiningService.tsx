@@ -229,6 +229,7 @@ type Props = {
   onTableSelected?: (selection: {
     tableId: string;
     tableNumber: number;
+    tableNumbers: number[];
     sessionId: string | null;
     hasUnlimitedSession: boolean;
     billPrintedAt: string | null;
@@ -305,6 +306,7 @@ export function printDiningOrderSlip(
   options: {
     cashierName?: string;
     tableTotal?: number | null;
+    tableNumbers?: number[];
     orderType?: string;
     customerName?: string | null;
     pickupTime?: string | null;
@@ -321,6 +323,7 @@ export function printDiningOrderSlip(
   const slips = renderOrderSlipPages(order, {
     cashierName: options.cashierName,
     tableTotal: options.tableTotal,
+    tableNumbers: options.tableNumbers,
     orderType: options.orderType,
     customerName: options.customerName,
     pickupTime: options.pickupTime,
@@ -410,7 +413,6 @@ export default function DiningService({
   const [cashReceived, setCashReceived] = useState("");
   const [checkoutGuestCount, setCheckoutGuestCount] = useState("");
   const [checkoutSeniorPwdCount, setCheckoutSeniorPwdCount] = useState("0");
-  const [paymentMethod, setPaymentMethod] = useState<"cash" | "gcash" | "bank_transfer">("cash");
   const [showCheckout, setShowCheckout] = useState(false);
   const [addTableOpen, setAddTableOpen] = useState(false);
   const [tableAvailabilitySelection, setTableAvailabilitySelection] = useState<TableAvailabilitySelection | null>(null);
@@ -512,6 +514,11 @@ export default function DiningService({
     refetchIntervalInBackground: false,
     refetchOnWindowFocus: false
   });
+  function getTableNumbers(tableNumber: number | null | undefined) {
+    if (tableNumber == null) return undefined;
+    const group = tablesQuery.data?.find((table) => table.table_number === tableNumber)?.combined_table_numbers;
+    return group?.length ? group : [tableNumber];
+  }
   const sessionsQuery = useQuery({
     queryKey: ["pos", "dining", "sessions"],
     queryFn: async () => (await api.get<{ sessions: DiningSession[] }>("/api/pos/dining/sessions")).data.sessions,
@@ -780,6 +787,7 @@ export default function DiningService({
       const printed = printDiningOrderSlip(result.order, false, {
         cashierName: currentCashierName(),
         orderType: input.review.orderType,
+        tableNumbers: getTableNumbers(result.order.table_number_snapshot),
         onError: (error) => {
           console.error("Dine-in order printing failed", error);
           setPrintError("The order was saved, but printing failed. Use Reprint to try again.");
@@ -987,6 +995,7 @@ export default function DiningService({
     if (!lastCommittedOrder) return;
     const printed = printDiningOrderSlip(lastCommittedOrder, true, {
       cashierName: currentCashierName(),
+      tableNumbers: getTableNumbers(lastCommittedOrder.table_number_snapshot),
       onUnassignedStation: (itemCount) => toast(
         `${itemCount} item${itemCount === 1 ? "" : "s"} ${itemCount === 1 ? "has" : "have"} no kitchen station. Set the station in Menu products.`,
         "warning"
@@ -1253,6 +1262,7 @@ export default function DiningService({
                               onTableSelected?.({
                                 tableId: table.id,
                                 tableNumber: table.table_number,
+                                tableNumbers: groupNumbers,
                                 sessionId: table.active_session?.id ?? null,
                                 hasUnlimitedSession: Boolean(table.active_session?.unlimited_sessions?.some(
                                   (unlimitedSession) => ["active", "completed"].includes(unlimitedSession.status)
@@ -1379,7 +1389,15 @@ export default function DiningService({
                 </p>
               </div>
               <div className="flex gap-2">
-                <ActionButton tone="muted" onClick={() => printCheckoutReceipt(completedTransaction)}>Print receipt</ActionButton>
+                <ActionButton
+                  tone="muted"
+                  onClick={() => printCheckoutReceipt(
+                    completedTransaction,
+                    getTableNumbers(completedTransaction.dining_session.table.table_number)
+                  )}
+                >
+                  Print receipt
+                </ActionButton>
                 <ActionButton tone="muted" onClick={() => setCompletedTransaction(null)}>Dismiss</ActionButton>
               </div>
             </div>
@@ -1857,14 +1875,12 @@ export default function DiningService({
                       preview={checkoutPreviewQuery.data}
                       cashReceived={cashReceived}
                       onCashReceived={setCashReceived}
-                      paymentMethod={paymentMethod}
-                      onPaymentMethod={setPaymentMethod}
                       pending={runMutation.isPending}
                       onPay={() => runAction("post", `/api/pos/dining/sessions/${session.id}/checkout`, {
-                        paymentMethod,
+                        paymentMethod: "cash",
                         guestCount: checkoutGuestCountValue,
                         seniorPwdCount: checkoutSeniorPwdCountValue,
-                        cashReceived: paymentMethod === "cash" ? Number(cashReceived || 0) : undefined
+                        cashReceived: Number(cashReceived || 0)
                       })}
                     />}
                   </section>
@@ -2012,16 +2028,12 @@ function CheckoutBill({
   preview,
   cashReceived,
   onCashReceived,
-  paymentMethod,
-  onPaymentMethod,
   pending,
   onPay
 }: {
   preview: CheckoutPreview;
   cashReceived: string;
   onCashReceived: (value: string) => void;
-  paymentMethod: "cash" | "gcash" | "bank_transfer";
-  onPaymentMethod: (value: "cash" | "gcash" | "bank_transfer") => void;
   pending: boolean;
   onPay: () => void;
 }) {
@@ -2050,20 +2062,11 @@ function CheckoutBill({
         <BillLine label="Amount due" amount={preview.total} strong />
       </div>
       <label className="grid gap-1 pt-2 font-semibold">
-        Payment method
-        <select className="h-10 rounded border border-slate-300 px-3" value={paymentMethod} onChange={(event) => onPaymentMethod(event.target.value as "cash" | "gcash" | "bank_transfer")}>
-          <option value="cash">Cash</option>
-          <option value="gcash">GCash</option>
-          <option value="bank_transfer">Bank transfer</option>
-        </select>
+        Cash received
+        <input className="h-10 rounded border border-slate-300 px-3" type="number" inputMode="decimal" enterKeyHint="done" min={preview.total} step="0.01" value={cashReceived} onChange={(event) => onCashReceived(event.target.value)} onKeyDown={blurPosInputOnEnter} />
+        <span>Change: {money(Math.max(Number(cashReceived) - preview.total, 0))}</span>
       </label>
-      {paymentMethod === "cash" && (
-        <label className="grid gap-1 font-semibold">
-          Cash received
-          <input className="h-10 rounded border border-slate-300 px-3" type="number" inputMode="decimal" enterKeyHint="done" min={preview.total} step="0.01" value={cashReceived} onChange={(event) => onCashReceived(event.target.value)} onKeyDown={blurPosInputOnEnter} />
-        </label>
-      )}
-      <ActionButton disabled={pending || (paymentMethod === "cash" && Number(cashReceived) < preview.total)} onClick={onPay}>Complete checkout</ActionButton>
+      <ActionButton disabled={pending || Number(cashReceived) < preview.total} onClick={onPay}>Complete checkout</ActionButton>
     </div>
   );
 }
@@ -2076,11 +2079,11 @@ function BillLine({ label, amount, strong = false }: { label: string; amount: nu
   );
 }
 
-function printCheckoutReceipt(transaction: CheckoutTransaction) {
+function printCheckoutReceipt(transaction: CheckoutTransaction, tableNumbers?: number[]) {
   return printReceiptDocument({
     key: `paid:${transaction.transaction_number}`,
     title: `Receipt ${transaction.transaction_number}`,
-    content: renderPaidReceipt(transaction),
+    content: renderPaidReceipt(transaction, { tableNumbers }),
     onError: (error) => {
       console.error("Table receipt printing failed", error);
       window.alert("The table receipt could not be prepared for printing.");

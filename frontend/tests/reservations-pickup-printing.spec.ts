@@ -126,14 +126,15 @@ test("approved pickup prints a single Roll slip with reference, customer, pickup
   const frame = page.locator('iframe[data-receipt-print-frame="true"][title="Order KTO-20261204-2308"]');
   await expect(frame).toHaveCount(1);
   const slip = page.frameLocator('iframe[data-receipt-print-frame="true"][title="Order KTO-20261204-2308"]');
-  await expect(slip.locator(".kitchen-station-title")).toHaveText(["ROLL KITCHEN"]);
-  await expect(slip.locator(".slip-pair")).toHaveText(["1 OF 1"]);
-  await expect(slip.locator(".pickup-time-block")).toContainText("PICKUP TIME");
-  await expect(slip.locator(".pickup-time-block strong")).toContainText("Dec 4, 2026");
-  await expect(slip.locator("body")).toContainText("KTO-20261204-2308");
+  await expect(slip.locator(".order-details .details-line")).toContainText("Pickup · Roll · Test Cashier");
+  await expect(slip.locator(".slip-pair")).toHaveCount(0);
+  await expect(slip.locator(".pickup-time-block")).toHaveCount(0);
+  await expect(slip.locator(".order-details")).toContainText("Dec 4, 2026");
+  await expect(slip.locator("body")).not.toContainText("KTO-20261204-2308");
   await expect(slip.locator("body")).toContainText("Pickup Guest");
   await expect(slip.locator("body")).toContainText("Pay at counter");
-  await expect(slip.locator("body")).toContainText("2xCalifornia Roll");
+  await expect(slip.locator(".item-quantity")).toContainText("2x");
+  await expect(slip.locator(".item-name")).toContainText("California Roll");
   await expect(page.locator("body")).toHaveAttribute("data-print-count", "1");
 
   await finishReceiptPrint(page);
@@ -162,9 +163,12 @@ test("pickup with Hot and Roll items prints two slips in one job", async ({ page
 
   const slip = page.frameLocator('iframe[data-receipt-print-frame="true"][title="Order KTO-20261204-2308"]');
   await expect(slip.locator(".receipt-page")).toHaveCount(2);
-  await expect(slip.locator(".kitchen-station-title")).toHaveText(["HOT KITCHEN", "ROLL KITCHEN"]);
-  await expect(slip.locator(".slip-pair")).toHaveText(["1 OF 2", "2 OF 2"]);
-  await expect(slip.locator("body")).toContainText("KTO-20261204-2308");
+  const detailLines = slip.locator(".order-details .details-line");
+  await expect(detailLines).toHaveCount(2);
+  await expect(detailLines.nth(0)).toContainText("Pickup · Hot · Test Cashier");
+  await expect(detailLines.nth(1)).toContainText("Pickup · Roll · Test Cashier");
+  await expect(slip.locator(".slip-pair")).toHaveCount(0);
+  await expect(slip.locator("body")).not.toContainText("KTO-20261204-2308");
   await expect(page.locator("body")).toHaveAttribute("data-print-count", "1");
   await finishReceiptPrint(page);
 });
@@ -175,7 +179,7 @@ test("pickup item without a station prints NO STATION SET and warns staff", asyn
   await pickupList.getByRole("button", { name: "Print slips", exact: true }).click();
 
   const slip = page.frameLocator('iframe[data-receipt-print-frame="true"][title="Order KTO-20261204-2308"]');
-  await expect(slip.locator(".kitchen-station-title")).toHaveText(["NO STATION SET"]);
+  await expect(slip.locator(".order-details .details-line")).toContainText("Unassigned");
   await expect(slip.locator("body")).toContainText("Legacy Drink");
   await expect(page.getByRole("alert")).toContainText("no kitchen station");
   await finishReceiptPrint(page);

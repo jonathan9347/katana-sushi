@@ -126,10 +126,9 @@ test("takeout roll-only order prints one slip and opens payment after print", as
   await expect(orderSlipFrame).toHaveCount(1);
   const orderNumber = (await orderSlipFrame.getAttribute("title"))?.replace("Order ", "");
   const orderSlip = page.frameLocator('iframe[data-receipt-print-frame="true"][title^="Order KTN-"]');
-  await expect(orderSlip.locator(".kitchen-station-title")).toHaveText(["ROLL KITCHEN"]);
-  await expect(orderSlip.locator(".slip-pair")).toHaveText(["1 OF 1"]);
-  await expect(orderSlip.locator("body")).toContainText("TAKEOUT");
-  await expect(orderSlip.locator("body")).toContainText(orderNumber ?? "");
+  await expect(orderSlip.locator(".order-details .details-line")).toHaveText(["Takeout · Roll · Test Cashier"]);
+  await expect(orderSlip.locator(".slip-pair")).toHaveCount(0);
+  await expect(orderSlip.locator("body")).not.toContainText(orderNumber ?? "");
   await expect(page.getByRole("dialog", { name: "Payment" })).toHaveCount(0);
   expect(checkoutBodies).toHaveLength(0);
 
@@ -149,9 +148,12 @@ test("takeout hot and roll items print two matching slips in one job before paym
   await expect(frame).toHaveCount(1);
   const orderNumber = (await frame.getAttribute("title"))?.replace("Order ", "");
   await expect(orderSlip.locator(".receipt-page")).toHaveCount(2);
-  await expect(orderSlip.locator(".kitchen-station-title")).toHaveText(["HOT KITCHEN", "ROLL KITCHEN"]);
-  await expect(orderSlip.locator(".slip-pair")).toHaveText(["1 OF 2", "2 OF 2"]);
-  await expect(orderSlip.locator("body")).toContainText(orderNumber ?? "");
+  await expect(orderSlip.locator(".order-details .details-line")).toHaveText([
+    "Takeout · Hot · Test Cashier",
+    "Takeout · Roll · Test Cashier"
+  ]);
+  await expect(orderSlip.locator(".slip-pair")).toHaveCount(0);
+  await expect(orderSlip.locator("body")).not.toContainText(orderNumber ?? "");
   await expect(orderSlip.locator("body")).toContainText("Gyozai");
   await expect(orderSlip.locator("body")).toContainText("California Roll");
   await expect(page.locator("body")).toHaveAttribute("data-print-count", "1");
@@ -213,12 +215,12 @@ test("takeout payment prints the customer receipt once after the kitchen slip", 
   await finishReceiptPrint(page);
 
   const payment = page.getByRole("dialog", { name: "Payment" });
-  await payment.getByRole("button", { name: "Cash", exact: true }).click();
+  await expect(payment.getByRole("button", { name: "Cash", exact: true })).toHaveCount(0);
   await payment.getByLabel("Enter Amount Received").fill("100");
   await payment.getByRole("button", { name: "Complete payment" }).click();
   const receipt = await expectReceiptPrint(page, `Receipt ${transactionNumber}`);
-  await expect(receipt.locator("body")).toContainText(transactionNumber ?? "");
-  await expect(receipt.locator("body")).toContainText("TOTAL PAID");
+  await expect(receipt.locator("body")).toContainText("TOTAL");
+  await expect(receipt.locator("body")).not.toContainText(transactionNumber ?? "");
   await expect(page.getByText("Payment completed.")).toBeVisible();
   expect(await page.locator('iframe[data-receipt-print-frame="true"]').count()).toBe(1);
   expect(await page.evaluate(() => localStorage.getItem("test-print-count"))).toBe("2");

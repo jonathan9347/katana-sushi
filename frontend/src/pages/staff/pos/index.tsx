@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
-import { Banknote, Landmark, LoaderCircle, Printer, Smartphone } from "lucide-react";
+import { LoaderCircle, Printer } from "lucide-react";
 import PaymentModal, { SeniorPwdDiscountFields } from "./PaymentModal";
 import { PosCartKey, PosProduct, usePosCart, type CartItem } from "./store";
 import { api } from "../../../lib/api";
@@ -102,7 +102,7 @@ type PosDiningSession = {
   bill_printed_at?: string | null;
   bill_printed_guest_count?: number | null;
   bill_printed_senior_pwd_count?: number | null;
-  table: { table_number: number };
+  table: { table_number: number; combined_table_numbers?: number[] };
   guests: Array<{ id: string }>;
   orders: Array<{
     id: string;
@@ -137,6 +137,11 @@ type DiningCheckoutPreview = {
   discount_amount: number;
   total: number;
 };
+
+function isInvalidTakeoutOrderNumber(value: string) {
+  const trimmed = value.trim();
+  return /^\d+$/.test(trimmed) && (trimmed.length > 2 || Number(trimmed) === 0);
+}
 
 function billOutPreviewQueryKey(sessionId: string, guestCount: number, seniorPwdCount: number) {
   return ["pos", "dining", "checkout-preview", sessionId, String(guestCount), String(seniorPwdCount)] as const;
@@ -360,7 +365,6 @@ export default function PosPage() {
   const [billPrintPending, setBillPrintPending] = useState(false);
   const [billOutGuestCount, setBillOutGuestCount] = useState("1");
   const [billOutSeniorPwdCount, setBillOutSeniorPwdCount] = useState("0");
-  const [billOutPaymentMethod, setBillOutPaymentMethod] = useState<"cash" | "gcash" | "bank_transfer">("cash");
   const [billOutCashReceived, setBillOutCashReceived] = useState("");
   const billOutCashInputRef = useRef<HTMLInputElement>(null);
   const [billOutApplyDiscount, setBillOutApplyDiscount] = useState(false);
@@ -458,6 +462,7 @@ export default function PosPage() {
         (session) => session.id === tableSessionToolsId && session.status === "active"
       ) ?? null
     : null;
+  const invalidTakeoutOrderNumber = isInvalidTakeoutOrderNumber(customerName);
   const activeUnlimitedSession = activeSession?.unlimited_sessions.find((session) => session.status === "active") ?? null;
   const latestCompletedUnlimitedSession = activeSession?.unlimited_sessions.find((session) => session.status === "completed") ?? null;
   const defaultBillOutGuestCount = Math.max(
@@ -565,7 +570,7 @@ export default function PosPage() {
 
   const checkoutMutation = useMutation({
     mutationFn: async (input: {
-      paymentMethod: "cash" | "gcash" | "bank_transfer";
+      paymentMethod: "cash";
       cashReceived?: number;
       applyDiscount: boolean;
       guestCount: number;
@@ -771,8 +776,8 @@ export default function PosPage() {
       const body = {
           guestCount: Number(billOutGuestCount),
           seniorPwdCount: Number(billOutSeniorPwdCount),
-          paymentMethod: billOutPaymentMethod,
-          ...(billOutPaymentMethod === "cash" ? { cashReceived: Number(billOutCashReceived) } : {})
+          paymentMethod: "cash",
+          cashReceived: Number(billOutCashReceived)
       };
       const result = await runIdempotentRequest(
         async () => (await api.post<{ transaction: PosTransaction; replayed: boolean }>(
@@ -791,7 +796,7 @@ export default function PosPage() {
       printReceipt(transaction, systemSettings, (error) => {
         console.error("Bill-out receipt printing failed", error);
         toast("The table bill was completed, but the receipt could not be printed.", "error");
-      });
+      }, { tableNumbers: selectedTable?.tableNumbers });
       setBillOutOpen(false);
       setBillOutStep("bill");
       clearCurrentOrderPath();
@@ -918,7 +923,7 @@ export default function PosPage() {
         printReceipt(transaction, systemSettings, (error) => {
           console.error("Pickup receipt printing failed", error);
           toast("Pickup order completed, but the receipt could not be printed. Use Print Receipt to retry.");
-        });
+        }, { place: "Pickup" });
       } else {
         toast("Pickup order completed. Use Print Receipt to print the receipt.");
       }
@@ -1056,6 +1061,7 @@ export default function PosPage() {
           cashierName: currentCashierName(),
           orderType: input.orderType === "unlimited" ? "UNLIMITED" : "A LA CARTE",
           tableTotal,
+          tableNumbers: selectedTable?.tableNumbers,
           onError: (error) => {
             console.error("Dine-in order printing failed", error);
             toast(`Order ${shortRef(order.order_number)} was saved, but printing failed. Please retry the print.`, "error");
@@ -1081,6 +1087,7 @@ export default function PosPage() {
   });
 
   function handleCheckout() {
+    if (invalidTakeoutOrderNumber) return;
     if (takeoutItems.length === 0) {
       toast("Add at least one item before checkout.");
       return;
@@ -1203,7 +1210,7 @@ export default function PosPage() {
         setBillPrintPending(false);
         console.error("Bill slip printing failed", error);
         toast("The bill slip could not be printed. Checkout has not started.", "error");
-      });
+      }, selectedTable?.tableNumbers);
       if (!started) {
         setBillPrintPending(false);
         toast("This bill is already being printed.", "error");
@@ -1305,10 +1312,14 @@ export default function PosPage() {
       return;
     }
     let tableTotal: number | null = null;
+    let tableNumbers = order.table_number_snapshot == null ? [] : [order.table_number_snapshot];
     try {
       const response = await api.get<{ sessions: PosDiningSession[] }>("/api/pos/dining/sessions");
       const session = response.data.sessions.find((item) => item.id === order.dining_session_id);
       if (session) {
+        tableNumbers = session.table.combined_table_numbers?.length
+          ? session.table.combined_table_numbers
+          : [session.table.table_number];
         tableTotal = session.orders
           .filter((savedOrder) => savedOrder.status === "committed")
           .reduce((sum, savedOrder) => sum + sumOrderLines(savedOrder.items), 0);
@@ -1324,6 +1335,7 @@ export default function PosPage() {
       const started = printDiningOrderSlip(order, true, {
         cashierName: currentCashierName(),
         tableTotal,
+        tableNumbers,
         onUnassignedStation: (itemCount) => toast(
           `${itemCount} item${itemCount === 1 ? "" : "s"} ${itemCount === 1 ? "has" : "have"} no kitchen station. Set the station in Menu products.`,
           "warning"
@@ -1463,6 +1475,7 @@ export default function PosPage() {
   function selectTable(selection: {
     tableId: string;
     tableNumber: number;
+    tableNumbers: number[];
     sessionId: string | null;
     hasUnlimitedSession: boolean;
     billPrintedAt: string | null;
@@ -1479,7 +1492,7 @@ export default function PosPage() {
       id: selection.tableId,
       number: selection.tableNumber,
       tableIds: [selection.tableId],
-      tableNumbers: [selection.tableNumber]
+      tableNumbers: selection.tableNumbers
     });
     setSelectedDiningSessionId(selection.sessionId ?? "");
     setSelectedReservation(null);
@@ -1634,6 +1647,7 @@ export default function PosPage() {
             || !unlimitedSettingsQuery.data
             ))
       : takeoutItems.length === 0 || checkoutMutation.isPending || takeoutPrintPending;
+  const takeoutActionDisabled = actionDisabled || invalidTakeoutOrderNumber;
   const takeoutCartLocked = Boolean(
     pendingTakeoutOrder?.slipsPrinted
     && customerType === "new_customer"
@@ -1795,10 +1809,11 @@ export default function PosPage() {
           onCustomerNameChange={(name) => {
             if (!takeoutCartLocked) setCustomerName(name);
           }}
+          customerNameInvalid={invalidTakeoutOrderNumber}
           lastCommittedOrderNumber={isPickupCustomer ? null : lastCommittedOrderQuery.data?.order_number}
           onReprintLastOrder={handleReprintLastOrder}
           actionLabel={actionLabel}
-          actionDisabled={actionDisabled}
+          actionDisabled={customerService === "takeout" && customerType === "new_customer" ? takeoutActionDisabled : actionDisabled}
           actionPending={pickupCompletionMutation.isPending || dineInConfirmationMutation.isPending || checkoutMutation.isPending || takeoutPrintPending}
           actionSucceeded={pickupCompletionMutation.isSuccess || dineInConfirmationMutation.isSuccess || checkoutMutation.isSuccess}
           onAction={handlePrimaryAction}
@@ -2134,70 +2149,44 @@ export default function PosPage() {
           )}
           {billOutStep === "payment" && (
             <>
-              <div className="grid gap-2">
-                <p className="text-sm font-semibold uppercase text-slate-500">Payment method</p>
-                <div aria-label="Bill-out payment method" className="grid grid-cols-3 gap-2" role="group">
+              <label className="grid gap-1 text-sm font-medium text-slate-700">
+                Cash received
+                <input
+                  ref={billOutCashInputRef}
+                  aria-label="Bill-out cash received"
+                  autoFocus
+                  className="h-11 rounded-md border border-slate-300 px-3"
+                  type="number"
+                  inputMode="decimal"
+                  enterKeyHint="done"
+                  min={billOutPreviewQuery.data?.total ?? 0}
+                  step="0.01"
+                  value={billOutCashReceived}
+                  onChange={(event) => setBillOutCashReceived(event.target.value)}
+                  onKeyDown={(event) => blurPosInputOnEnter(event, (enterEvent) => {
+                    scrollBillOutPaymentIntoView();
+                    if (
+                      billOutStep === "payment"
+                      && !billOutMutation.isPending
+                      && billOutPreviewQuery.data
+                      && Number(billOutCashReceived) >= billOutPreviewQuery.data.total
+                    ) {
+                      enterEvent.preventDefault();
+                      handleBillOutConfirm();
+                    }
+                  })}
+                />
+                <span className="flex flex-wrap gap-2" role="group" aria-label="Quick cash amounts">
                   {([
-                    ["cash", "Cash", <Banknote key="cash-icon" className="h-5 w-5" />],
-                    ["gcash", "GCash", <Smartphone key="gcash-icon" className="h-5 w-5" />],
-                    ["bank_transfer", "BPI", <Landmark key="bpi-icon" className="h-5 w-5" />]
-                  ] as const).map(([value, label, icon]) => (
-                    <button
-                      key={value}
-                      type="button"
-                      aria-pressed={billOutPaymentMethod === value}
-                      className={`flex min-h-16 items-center justify-center gap-2 rounded-md border p-3 text-sm font-semibold transition ${
-                        billOutPaymentMethod === value
-                          ? "border-red-700 bg-red-50 text-red-800"
-                          : "border-slate-300 bg-white text-slate-900 hover:bg-slate-50"
-                      }`}
-                      onClick={() => setBillOutPaymentMethod(value)}
-                    >
-                      {icon}
-                      {label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-              {billOutPaymentMethod === "cash" && (
-                <label className="grid gap-1 text-sm font-medium text-slate-700">
-                  Cash received
-                  <input
-                    ref={billOutCashInputRef}
-                    aria-label="Bill-out cash received"
-                    autoFocus
-                    className="h-11 rounded-md border border-slate-300 px-3"
-                    type="number"
-                    inputMode="decimal"
-                    enterKeyHint="done"
-                    min={billOutPreviewQuery.data?.total ?? 0}
-                    step="0.01"
-                    value={billOutCashReceived}
-                    onChange={(event) => setBillOutCashReceived(event.target.value)}
-                    onKeyDown={(event) => blurPosInputOnEnter(event, (enterEvent) => {
-                      scrollBillOutPaymentIntoView();
-                      if (
-                        billOutStep === "payment"
-                        && !billOutMutation.isPending
-                        && billOutPreviewQuery.data
-                        && Number(billOutCashReceived) >= billOutPreviewQuery.data.total
-                      ) {
-                        enterEvent.preventDefault();
-                        handleBillOutConfirm();
-                      }
-                    })}
-                  />
-                  <span className="flex flex-wrap gap-2" role="group" aria-label="Quick cash amounts">
-                    {([
-                      ["Exact", billOutPreviewQuery.data?.total ?? 0],
-                      ["PHP 100", 100],
-                      ["PHP 500", 500],
-                      ["PHP 1,000", 1000]
-                    ] as const)
-                      .filter((option, index, options) =>
-                        options.findIndex((candidate) => candidate[1] === option[1]) === index
-                      )
-                      .map(([label, amount]) => (
+                    ["Exact", billOutPreviewQuery.data?.total ?? 0],
+                    ["PHP 100", 100],
+                    ["PHP 500", 500],
+                    ["PHP 1,000", 1000]
+                  ] as const)
+                    .filter((option, index, options) =>
+                      options.findIndex((candidate) => candidate[1] === option[1]) === index
+                    )
+                    .map(([label, amount]) => (
                       <Button
                         key={label}
                         className="min-h-11"
@@ -2219,7 +2208,6 @@ export default function PosPage() {
                     </span>
                   )}
                 </label>
-              )}
             </>
           )}
           {billOutStep === "payment" && (
@@ -2241,8 +2229,7 @@ export default function PosPage() {
               ? !billOutPreviewQuery.data || billOutPreviewQuery.isFetching || billPrintedMutation.isPending || billPrintPending
               : billOutMutation.isPending
                 || !billOutPreviewQuery.data
-                || (billOutPaymentMethod === "cash"
-                  && Number(billOutCashReceived) < (billOutPreviewQuery.data?.total ?? Number.POSITIVE_INFINITY))}
+                || Number(billOutCashReceived) < (billOutPreviewQuery.data?.total ?? Number.POSITIVE_INFINITY)}
             onClick={billOutStep === "bill" ? () => handlePrintBillSlip() : handleBillOutConfirm}
           >
             {billOutStep === "bill"
@@ -2271,12 +2258,13 @@ function TotalLine({ label, value, strong = false }: { label: string; value: num
 function printBillSlip(
   preview: DiningCheckoutPreview,
   afterPrint: () => void,
-  onError: (error: unknown) => void
+  onError: (error: unknown) => void,
+  tableNumbers?: number[]
 ) {
   return printReceiptDocument({
     key: `bill:${preview.session_id}`,
     title: `Bill slip, table ${preview.table_number}`,
-    content: renderBillSlip(preview),
+    content: renderBillSlip(preview, { tableNumbers }),
     onAfterPrint: afterPrint,
     onError
   });
@@ -2285,13 +2273,14 @@ function printBillSlip(
 function printReceipt(
   transaction: PosTransaction,
   settings: SystemSettings,
-  onError: (error: unknown) => void
+  onError: (error: unknown) => void,
+  options: { place?: string; tableNumbers?: number[] } = {}
 ) {
   try {
     return printReceiptDocument({
       key: `paid:${transaction.transaction_number}`,
       title: `Receipt ${transaction.transaction_number}`,
-      content: renderPaidReceipt(transaction, { footer: settings.receipt_footer }),
+      content: renderPaidReceipt(transaction, { footer: settings.receipt_footer, ...options }),
       onError
     });
   } catch (error) {

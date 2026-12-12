@@ -42,11 +42,17 @@ const staffCateringReservations = [
     event_time: "12:00",
     package_total: 6000,
     total_price: 6000,
-    downpayment_amount: 3000,
-    remaining_balance: 3000,
-    payment_status: "Partial",
+    payment_plan: "downpayment",
+    payment_plan_percent: 50,
+    required_payment_amount: 3000,
+    amount_due_to_confirm: 3000,
+    net_paid: 0,
+    downpayment_amount: 0,
+    remaining_balance: 6000,
+    payment_status: "Unpaid",
     status: "pending_approval",
     headcount: 50,
+    inquiry: { status: "pending" },
     package: { name: "Sushi Station" },
     package_snapshot: []
   },
@@ -60,11 +66,17 @@ const staffCateringReservations = [
     event_time: "13:00",
     package_total: 6000,
     total_price: 6000,
+    payment_plan: "full_payment",
+    payment_plan_percent: 100,
+    required_payment_amount: 6000,
+    amount_due_to_confirm: 0,
+    net_paid: 6000,
     downpayment_amount: 6000,
     remaining_balance: 0,
     payment_status: "Paid",
     status: "confirmed",
     headcount: 50,
+    inquiry: { status: "confirmed" },
     package: { name: "Sushi Station" },
     package_snapshot: []
   },
@@ -78,11 +90,17 @@ const staffCateringReservations = [
     event_time: "14:00",
     package_total: 6000,
     total_price: 6000,
+    payment_plan: "full_payment",
+    payment_plan_percent: 100,
+    required_payment_amount: 6000,
+    amount_due_to_confirm: 0,
+    net_paid: 6000,
     downpayment_amount: 6000,
     remaining_balance: 0,
     payment_status: "Paid",
     status: "in_progress",
     headcount: 50,
+    inquiry: { status: "confirmed" },
     package: { name: "Sushi Station" },
     package_snapshot: []
   }
@@ -213,7 +231,11 @@ const cateringPackages = [
   }
 ];
 
-async function mockApi(page: Page, packages: typeof cateringPackages = []) {
+async function mockApi(
+  page: Page,
+  packages: typeof cateringPackages = [],
+  onCateringBooking?: (body: Record<string, unknown>) => void
+) {
   await page.route("**/api/**", async (route) => {
     const url = new URL(route.request().url());
     const origin = route.request().headers().origin ?? "http://127.0.0.1:4173";
@@ -278,14 +300,35 @@ async function mockApi(page: Page, packages: typeof cateringPackages = []) {
       body = { productIds: [] };
     } else if (url.pathname === "/api/catering/packages") {
       body = { packages };
+    } else if (url.pathname === "/api/catering/reservations" && route.request().method() === "POST") {
+      const requestBody = route.request().postDataJSON() as Record<string, unknown>;
+      onCateringBooking?.(requestBody);
+      const percent = requestBody.payment_plan === "full_payment" ? 100 : 50;
+      body = {
+        success: true,
+        reservation_id: "CAT-TEST-001",
+        package_total: 6000,
+        required_payment_amount: percent === 100 ? 6000 : 3000,
+        payment_plan_percent: percent,
+        remaining_balance: 6000,
+        status: "pending_approval"
+      };
     } else if (url.pathname === "/api/staff/catering/reservations") {
       body = { reservations: staffCateringReservations };
     } else if (url.pathname === "/api/catering/reservations/status/CAT-TEST-001") {
       body = {
         status: "pending_approval",
+        review_status: "pending",
         date: "2026-11-01",
         party_size: 50,
         total_price: 15600,
+        package_total: 15600,
+        payment_plan: "downpayment",
+        payment_plan_percent: 50,
+        required_payment_amount: 7800,
+        amount_due_to_confirm: 7800,
+        net_paid: 0,
+        remaining_balance: 15600,
         package_name: "Sushi Station",
         package_snapshot: [
           {
@@ -330,6 +373,26 @@ async function expectPanelBounds(page: Page, selector: string, height: number) {
   expect(bounds).toEqual({ top: 24, bottomGap: 24, rightGap: 12, height: height - 48 });
 }
 
+async function prepareCateringContactDialog(page: Page, planPercent: 50 | 100) {
+  await page.goto("/catering/book");
+  await page.getByRole("button", { name: /50–60 pax/ }).click();
+  await page.getByLabel("Event Date *").fill("2099-01-01");
+  await page.getByLabel("Event Time *").fill("18:00");
+  await page.getByLabel("Type of Event *").selectOption("Wedding");
+  await page.getByRole("checkbox", { name: /understand this reservation is pending staff approval/i }).check();
+  if (planPercent === 100) {
+    await page.getByRole("radio", { name: /Pay 100%/ }).check();
+  }
+  await page.locator("#catering-mobile-details").getByRole("button", { name: "Review request" }).click();
+
+  const contactDialog = page.getByRole("dialog", { name: "Your contact details" });
+  await contactDialog.getByLabel(/Your name/).fill("Catering Tester");
+  await contactDialog.getByLabel(/Phone number/).fill("09123456789");
+  await contactDialog.getByLabel(/Email/).fill("catering@example.test");
+  await contactDialog.getByLabel(/Venue address/).fill("123 Test Street, Manila");
+  return contactDialog;
+}
+
 test("table booking route uses the minimal Back control instead of the Home header", async ({ page }) => {
   await mockApi(page);
   await page.goto("/reserve/book");
@@ -365,7 +428,7 @@ test("Catering booking summary stays full-height and keeps actions pinned at des
     await expect.poll(() => footer.evaluate((element) => element.getBoundingClientRect().bottom)).toBeLessThanOrEqual(viewport.height - 11);
   }
 
-  await page.locator("main form > div > div").first().evaluate((left) => {
+  await page.locator('main section[aria-label="Catering stations and add-ons"]').evaluate((left) => {
     (left as HTMLElement).style.minHeight = "1600px";
   });
   await page.evaluate(() => window.scrollTo(0, 200));
@@ -497,8 +560,7 @@ test("Catering booking selects package cards and prices add-ons from their quant
   await expect(summary).toContainText("₱3,600.00");
   await expect(summary).toContainText("Tempura Live");
   await expect(summary).toContainText("₱15,600.00");
-  await expect(summary.getByRole("button", { name: /Pay 50% now/ })).toContainText("₱7,800.00");
-  await expect(summary.getByRole("button", { name: /Pay in full/ })).toContainText("₱15,600.00");
+  await expect(summary.getByRole("button", { name: /Pay 50% now|Pay in full/ })).toHaveCount(0);
 
   await page.getByRole("button", { name: "Add-ons", exact: true }).click();
   const reopenedAddons = page.getByRole("dialog", { name: "Add-ons" });
@@ -613,32 +675,45 @@ test("Whole Tuna is priced from 20 kg and cannot be mixed with station packages"
   await expect(page.getByRole("alert")).toContainText("Whole Tuna can only be booked by itself.");
 });
 
-test("Catering keeps required event, payment, and approval checks before contact details", async ({ page }) => {
-  await mockApi(page, cateringPackages);
+test("Catering submits the selected cash plan without taking payment and shows booking status", async ({ page }) => {
+  let bookingPayload: Record<string, unknown> | null = null;
+  await mockApi(page, cateringPackages, (body) => {
+    bookingPayload = body;
+  });
   await page.setViewportSize({ width: 1366, height: 900 });
-  await page.goto("/catering/book");
+  const contactDialog = await prepareCateringContactDialog(page, 50);
+  await expect(contactDialog).toContainText("Pay 50%");
+  await expect(contactDialog).toContainText("Amount required after review: ₱3,000.00");
+  await expect(contactDialog).toContainText("No payment is collected when you submit this request.");
+  await expect(contactDialog.getByRole("button", { name: "Submit booking request" })).toBeEnabled();
+  await contactDialog.getByRole("button", { name: "Submit booking request" }).click();
 
-  const panel = page.locator("#catering-mobile-details");
-  const confirm = panel.getByRole("button", { name: "Review request" });
-  await expect(confirm).toBeDisabled();
-  await expect(page.getByRole("button", { name: "Add-ons", exact: true })).toBeDisabled();
-  await page.getByRole("button", { name: /50–60 pax/ }).click();
-  await expect(confirm).toBeDisabled();
+  await expect(page.getByRole("heading", { name: "Your catering booking is under review" })).toBeVisible();
+  await expect(page.getByTestId("catering-booking-reference")).toHaveText("CAT-TEST-001");
+  await expect(page.getByText("No payment was collected with this request.")).toBeVisible();
+  expect(bookingPayload).toMatchObject({ payment_plan: "downpayment", package_ids: ["pkg_sushi_test"] });
+  expect(bookingPayload).not.toHaveProperty("payment_method");
 
-  await page.getByLabel("Event Time *").fill("18:00");
-  await page.getByLabel("Type of Event *").selectOption("Wedding");
-  await page.getByLabel("Event Date *").fill("2099-01-01");
+  await page.getByRole("link", { name: "Check booking status" }).click();
+  await expect(page.getByText("Waiting for staff review")).toBeVisible();
+  await expect(page.getByText("Pay 50%")).toBeVisible();
+  await expect(page.getByText("₱7,800.00")).toBeVisible();
+  await expect(page.getByText("₱0.00")).toBeVisible();
+  await expect(page.getByRole("button", { name: /pay online/i })).toHaveCount(0);
+});
 
-  await expect(confirm).toBeDisabled();
-  await page.getByRole("checkbox", { name: /understand this reservation is pending staff approval/i }).check();
-  await expect(confirm).toBeEnabled();
-  await confirm.click();
-  await expect(page.getByRole("alert")).toContainText("Choose a payment option.");
-  await expect(page.getByRole("dialog")).toHaveCount(0);
-
-  await panel.getByRole("button", { name: /Pay 50% now/ }).click();
-  await confirm.click();
-  await expect(page.getByRole("dialog", { name: "Your contact details" })).toBeVisible();
+test("Catering 100% plan submits as full payment with no payment method", async ({ page }) => {
+  let bookingPayload: Record<string, unknown> | null = null;
+  await mockApi(page, cateringPackages, (body) => {
+    bookingPayload = body;
+  });
+  const contactDialog = await prepareCateringContactDialog(page, 100);
+  await expect(contactDialog).toContainText("Pay 100%");
+  await expect(contactDialog).toContainText("Amount required after review: ₱6,000.00");
+  await contactDialog.getByRole("button", { name: "Submit booking request" }).click();
+  await expect(page.getByTestId("catering-booking-reference")).toHaveText("CAT-TEST-001");
+  expect(bookingPayload).toMatchObject({ payment_plan: "full_payment" });
+  expect(bookingPayload).not.toHaveProperty("payment_method");
 });
 
 test("Catering summary panel keeps its body scrollable and footer visible", async ({ page }) => {
@@ -652,7 +727,6 @@ test("Catering summary panel keeps its body scrollable and footer visible", asyn
   await addons.getByRole("checkbox", { name: "Tuna" }).check();
   await addons.getByRole("button", { name: "Done" }).click();
   const panel = page.locator("#catering-mobile-details");
-  await panel.getByRole("button", { name: /Pay 50% now/ }).click();
 
   for (const viewport of viewportSizes) {
     await page.setViewportSize(viewport);
@@ -708,17 +782,150 @@ test("Catering staff workspace is list-first with one state-based next action", 
   await page.goto("/staff/catering");
 
   await expect(page.getByRole("heading", { name: "Catering operations" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Approve request" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Start preparation" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Complete event" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Review booking" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Start event" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "End event" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Record payment" }).first()).toBeDisabled();
 
   await page.getByRole("button", { name: "Needs approval" }).click();
   await expect(page.getByText("1 event", { exact: false })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Approve request" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Start preparation" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Review booking" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Start event" })).toHaveCount(0);
 
   await page.getByRole("button", { name: "Event calendar" }).click();
   await expect(page.getByRole("dialog", { name: "Catering event calendar" })).toContainText("Calendar is view-only.");
+});
+
+test("staff records a catering payment idempotently and keeps legacy payment history readable", async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem("katana_token", "test-token");
+    localStorage.setItem("katana_role", "admin");
+    localStorage.setItem("katana_user", JSON.stringify({
+      id: "test-admin",
+      email: "admin@example.test",
+      name: "Test Admin",
+      role: "admin"
+    }));
+  });
+  await mockApi(page);
+
+  let booking: Record<string, unknown> = {
+    ...staffCateringReservations[0],
+    id: "catering-pending",
+    payment_plan: "downpayment",
+    payment_plan_percent: 50,
+    required_payment_amount: 3000,
+    amount_due_to_confirm: 2000,
+    net_paid: 1000,
+    downpayment_amount: 1000,
+    remaining_balance: 5000,
+    inquiry: { status: "pending" },
+    payment_history: [{
+      id: "old-gcash-payment",
+      payment_stage: "downpayment",
+      method: "gcash",
+      amount: 1000,
+      recorded_by_id: "legacy-staff",
+      received_at: "2026-01-02T03:04:00.000Z",
+      note: "Historical record"
+    }]
+  };
+  let paymentPayload: Record<string, unknown> | null = null;
+  const corsHeaders = (route: import("@playwright/test").Route) => ({
+    "access-control-allow-origin": route.request().headers().origin ?? "http://127.0.0.1:4173",
+    "access-control-allow-credentials": "true",
+    "access-control-allow-methods": "GET, POST, PUT, DELETE, OPTIONS",
+    "access-control-allow-headers": "*"
+  });
+
+  await page.route("**/api/staff/catering/reservations", async (route) => {
+    if (route.request().method() === "OPTIONS") {
+      await route.fulfill({ status: 204, headers: corsHeaders(route) });
+      return;
+    }
+    await route.fulfill({
+      status: 200,
+      headers: { ...corsHeaders(route), "content-type": "application/json" },
+      body: JSON.stringify({ reservations: [booking] })
+    });
+  });
+  await page.route("**/api/staff/catering/reservations/catering-pending/approve", async (route) => {
+    if (route.request().method() === "OPTIONS") {
+      await route.fulfill({ status: 204, headers: corsHeaders(route) });
+      return;
+    }
+    booking = { ...booking, inquiry: { status: "contacted" } };
+    await route.fulfill({
+      status: 200,
+      headers: { ...corsHeaders(route), "content-type": "application/json" },
+      body: JSON.stringify({ reservation: booking })
+    });
+  });
+  await page.route("**/api/staff/catering/reservations/catering-pending/record-payment", async (route) => {
+    if (route.request().method() === "OPTIONS") {
+      await route.fulfill({ status: 204, headers: corsHeaders(route) });
+      return;
+    }
+    paymentPayload = route.request().postDataJSON() as Record<string, unknown>;
+    booking = {
+      ...booking,
+      status: "confirmed",
+      amount_due_to_confirm: 0,
+      net_paid: 3000,
+      downpayment_amount: 3000,
+      remaining_balance: 3000,
+      payment_history: [
+        ...(booking.payment_history as Array<Record<string, unknown>>),
+        {
+          id: "new-cash-payment",
+          payment_stage: "downpayment",
+          method: "cash",
+          amount: paymentPayload.amount,
+          recorded_by_id: "test-admin",
+          received_at: "2026-01-03T03:04:00.000Z",
+          note: paymentPayload.note
+        }
+      ],
+      inquiry: { status: "confirmed" }
+    };
+    await route.fulfill({
+      status: 200,
+      headers: { ...corsHeaders(route), "content-type": "application/json" },
+      body: JSON.stringify({ reservation: booking })
+    });
+  });
+
+  await page.goto("/staff/catering");
+  await expect(page.getByRole("heading", { name: "Catering operations" })).toBeVisible();
+  const recordButton = page.getByRole("button", { name: "Record payment" });
+  await expect(recordButton).toBeDisabled();
+  await expect(page.getByText("Review and contact the customer before recording payment.")).toBeVisible();
+  await page.getByRole("button", { name: "Review booking" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Complete review" }).click();
+  await expect(recordButton).toBeEnabled();
+  await recordButton.click();
+
+  const dialog = page.getByRole("dialog");
+  const amountInput = dialog.getByLabel("Amount received");
+  await expect(dialog).toContainText("50% plan");
+  await expect(dialog).toContainText("₱6,000.00");
+  await expect(dialog).toContainText("₱3,000.00");
+  await expect(dialog.getByText(/Gcash|GCash/)).toBeVisible();
+  await expect(dialog.getByText("Historical record")).toBeVisible();
+  await dialog.getByRole("button", { name: "Required amount" }).click();
+  await expect(amountInput).toHaveValue("2000.00");
+  await dialog.getByLabel("Note (optional)").fill("Cash received at office");
+  await dialog.getByRole("button", { name: "Confirm payment" }).click();
+
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByText("Confirmed", { exact: true })).toBeVisible();
+  expect(paymentPayload).toMatchObject({
+    amount: 2000,
+    note: "Cash received at office"
+  });
+  expect(String(paymentPayload?.idempotency_key).length).toBeGreaterThanOrEqual(16);
+  expect(paymentPayload).not.toHaveProperty("payment_method");
+  expect(paymentPayload).not.toHaveProperty("staff_id");
 });
 
 test("legacy catering dashboard route redirects to the Phase 7 workspace", async ({ page }) => {
@@ -743,6 +950,7 @@ test("Catering status displays each saved station snapshot", async ({ page }) =>
   await mockApi(page);
   await page.goto("/reservation/status?bookingId=CAT-TEST-001");
 
+  await page.getByText("Venue and more details").click();
   await expect(page.getByText("Tuna Add-on — Tuna - 3 kg · ₱1,200.00/kg - ₱3,600.00")).toBeVisible();
   await expect(page.getByText("Tempura — Live tempura station - 50 pax - ₱6,000.00")).toBeVisible();
 });

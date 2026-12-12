@@ -233,7 +233,7 @@ test("new pickup orders do not lock stock and online payment is rejected", async
       reservationType: "takeout"
     }
   });
-  assert.equal(intent.status, 400);
+  assert.equal(intent.status, 410);
 });
 
 test("declining a pending pickup order leaves stock untouched", async () => {

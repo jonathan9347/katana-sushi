@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { renderCateringReceipt, renderOrderSlipPages } from "../src/print/receiptTemplates";
+import { renderBillSlip, renderCateringReceipt, renderOrderSlipPages, renderPaidReceipt } from "../src/print/receiptTemplates";
 import { RECEIPT_LOGO_DATA_URL } from "../src/print/receiptLogo";
 import { finishReceiptPrint } from "./printAssertions";
 
@@ -64,8 +64,12 @@ test("order slip pages group only Hot, Roll, and unassigned items", () => {
     items: [{ ...committedOrder.items[1] }]
   });
   expect(hotOnly.pages).toHaveLength(1);
-  expect(hotOnly.pages[0]).toContain("HOT KITCHEN");
-  expect(hotOnly.pages[0]).toContain("1 OF 1");
+  expect(hotOnly.pages[0]).toContain("Hot");
+  expect(hotOnly.pages[0]).not.toContain("HOT KITCHEN");
+  expect(hotOnly.pages[0]).not.toContain("1 OF 1");
+  expect(hotOnly.pages[0]).not.toContain("NOT A RECEIPT");
+  expect(hotOnly.pages[0]).not.toContain("DO-PRINT-001");
+  expect(hotOnly.pages[0]).not.toContain("PHP");
   expect(hotOnly.pages[0]).toContain("Gyozai");
   expect(hotOnly.pages[0]).not.toContain("California Roll");
 
@@ -77,20 +81,21 @@ test("order slip pages group only Hot, Roll, and unassigned items", () => {
     }]
   });
   expect(rollOnly.pages).toHaveLength(1);
-  expect(rollOnly.pages[0]).toContain("ROLL KITCHEN");
+  expect(rollOnly.pages[0]).toContain("Roll");
+  expect(rollOnly.pages[0]).not.toContain("ROLL KITCHEN");
   expect(rollOnly.pages[0]).toContain("Iced Tea");
 
   const mixed = renderOrderSlipPages(committedOrder, { roundNumber: 3, guestsAdded: 2 });
   expect(mixed.pages).toHaveLength(2);
-  expect(mixed.pages[0]).toContain("HOT KITCHEN");
-  expect(mixed.pages[0]).toContain("1 OF 2");
-  expect(mixed.pages[0]).toContain("ROUND");
+  expect(mixed.pages[0]).toContain("Hot");
+  expect(mixed.pages[0]).not.toContain("1 OF 2");
+  expect(mixed.pages[0]).toContain("Rnd 3");
   expect(mixed.pages[0]).toContain("+2 guests");
-  expect(mixed.pages[0]).toContain("DO-PRINT-001");
+  expect(mixed.pages[0]).not.toContain("DO-PRINT-001");
   expect(mixed.pages[0]).not.toContain("California Roll");
-  expect(mixed.pages[1]).toContain("ROLL KITCHEN");
-  expect(mixed.pages[1]).toContain("2 OF 2");
-  expect(mixed.pages[1]).toContain("DO-PRINT-001");
+  expect(mixed.pages[1]).toContain("Roll");
+  expect(mixed.pages[1]).not.toContain("2 OF 2");
+  expect(mixed.pages[1]).not.toContain("DO-PRINT-001");
   expect(mixed.pages[1]).not.toContain("Gyozai");
 
   const unassigned = renderOrderSlipPages({
@@ -102,7 +107,125 @@ test("order slip pages group only Hot, Roll, and unassigned items", () => {
   });
   expect(unassigned.unassignedItemCount).toBe(1);
   expect(unassigned.pages).toHaveLength(1);
-  expect(unassigned.pages[0]).toContain("NO STATION SET");
+  expect(unassigned.pages[0]).toContain("Unassigned");
+});
+
+test("POS print templates use compact details, short labels, and word-safe item amounts", () => {
+  const tableOrder = renderOrderSlipPages(committedOrder, {
+    cashierName: "Admin",
+    tableNumbers: [3, 4]
+  }).pages[1];
+  expect(tableOrder).toContain("T3+4");
+  expect(tableOrder).toContain('class="details-date">Oct 20, 8:00 PM</span>');
+  expect(tableOrder).toContain("Roll");
+  expect(tableOrder).toContain("Admin");
+  expect(tableOrder).not.toContain("Station subtotal");
+  expect(tableOrder).not.toContain("End of order slip");
+
+  const takeoutOrder = {
+    ...committedOrder,
+    table_number_snapshot: null,
+    customer_name: null
+  };
+  const namedSlip = renderOrderSlipPages(takeoutOrder, {
+    orderType: "TAKEOUT",
+    customerName: "Aiko",
+    cashierName: "Admin"
+  }).pages[0];
+  expect(namedSlip).toContain("Takeout");
+  expect(namedSlip).toContain("Aiko");
+
+  const numberedSlip = renderOrderSlipPages(takeoutOrder, {
+    orderType: "TAKEOUT",
+    customerName: "7"
+  }).pages[0];
+  expect(numberedSlip).toContain("No. 7");
+  const emptySlip = renderOrderSlipPages(takeoutOrder, {
+    orderType: "TAKEOUT",
+    customerName: ""
+  }).pages[0];
+  expect(emptySlip).not.toContain("No.");
+  expect(emptySlip).not.toContain("CUSTOMER");
+
+  const bill = renderBillSlip({
+    table_number: 3,
+    a_la_carte_lines: [{ name: "California Roll", quantity: 1, total_price: 220 }],
+    unlimited_order_lines: [{ name: "Iced Tea", quantity: 2, total_price: 180 }],
+    unlimited_lines: [{ name: "Unlimited round 1", quantity: 4, unit_price: 599, total_price: 2396 }],
+    leftover_lines: [],
+    subtotal: 2796,
+    unlimited_amount: 2396,
+    leftover_amount: 0,
+    discount_base_snapshot: 0,
+    discount_rate_snapshot: 0,
+    discounted_guest_count: 0,
+    discount_amount: 0,
+    total: 2396
+  }, {
+    printedAt: new Date("2026-12-11T18:41:00+08:00"),
+    tableNumbers: [3, 4]
+  });
+  expect(bill).toContain("T3+4");
+  expect(bill).toContain('class="details-date">Dec 11, 6:41 PM</span>');
+  expect(bill).toContain("4x");
+  expect(bill).toContain("Unli rnd 1 @599");
+  expect(bill).toContain("Unli sub");
+  expect(bill).toContain("TOTAL DUE");
+  expect(bill).toContain("220.00");
+  expect(bill).toContain("PHP 2,396.00");
+  expect(bill).not.toContain("NOT A RECEIPT");
+  expect(bill).not.toContain("KATANA SUSHI");
+  expect(bill).not.toContain("PHP 220.00");
+  expect((bill.match(/PHP /g) ?? [])).toHaveLength(1);
+
+  const receipt = renderPaidReceipt({
+    transaction_number: "INTERNAL-42",
+    transaction_type: "takeout",
+    customer_name: "42",
+    created_at: "2026-12-11T18:43:00+08:00",
+    payment_method: "cash",
+    subtotal: 2396,
+    tax: 0,
+    total: 2396,
+    cash_received: 2500,
+    change_due: 104,
+    items: [{
+      quantity: 1,
+      name_snapshot: "California Roll with Avocado",
+      total_price: 2396
+    }]
+  });
+  expect(receipt).toContain("Takeout");
+  expect(receipt).toContain("No. 42");
+  expect(receipt).toContain("TOTAL");
+  expect(receipt).toContain("Pay");
+  expect(receipt).toContain("CASH");
+  expect(receipt).toContain("Rcvd");
+  expect(receipt).toContain("Chg");
+  expect(receipt).not.toContain("INTERNAL-42");
+  expect(receipt).not.toContain("PAID");
+  expect(receipt).not.toContain("KATANA SUSHI");
+  expect((receipt.match(/PHP /g) ?? [])).toHaveLength(1);
+
+  const tableReceipt = renderPaidReceipt({
+    transaction_number: "INTERNAL-1",
+    transaction_type: "dine_in",
+    table_number_snapshot: 1,
+    customer_name: "",
+    created_at: "2026-12-11T18:43:00+08:00",
+    payment_method: "cash",
+    subtotal: 220,
+    tax: 0,
+    total: 220,
+    cash_received: 250,
+    change_due: 30,
+    items: [{ quantity: 1, name_snapshot: "California Roll", total_price: 220 }]
+  });
+  expect(tableReceipt).toContain("T1");
+  expect(tableReceipt).toContain("Rcvd");
+  expect(tableReceipt).toContain("Chg");
+  expect(tableReceipt).not.toContain("INTERNAL-1");
+  expect(tableReceipt).not.toContain("details-customer");
 });
 
 test("catering receipt normalizes payment status and omits unavailable venue", () => {
@@ -159,7 +282,7 @@ test("printer test slip uses the centered 48 mm profile and word-safe item layou
   expect(printContent).toContain("PAPER WIDTH\n48 mm");
   expect(printContent).toContain("PRINTABLE WIDTH\n48 mm");
   expect(printContent).toContain("CONTENT WIDTH\n44 mm");
-  expect(printContent).toContain("TEXT SIZE\nSlightly larger (12 px)");
+  expect(printContent).toContain("TEXT SIZE\nNormal (10 px)");
   expect(printContent).not.toContain("DARKNESS");
   expect(printContent).toContain("Mango Roll");
   expect(printContent).toContain("Iced Tea");
@@ -179,6 +302,11 @@ test("printer test slip uses the centered 48 mm profile and word-safe item layou
       paddingRight: Number.parseFloat(receiptStyle.paddingRight),
       fontSize: Number.parseFloat(getComputedStyle(body).fontSize),
       titleFontSize: Number.parseFloat(getComputedStyle(element.querySelector(".receipt-title")!).fontSize),
+      itemFontSize: Number.parseFloat(getComputedStyle(element.querySelector(".item-row")!).fontSize),
+      amountFontSize: Number.parseFloat(getComputedStyle(element.querySelector(".item-amount")!).fontSize),
+      amountWidth: element.querySelector<HTMLElement>(".item-amount")?.getBoundingClientRect().width ?? 0,
+      totalFontSize: Number.parseFloat(getComputedStyle(element.querySelector(".total-amount")!).fontSize),
+      totalWhiteSpace: getComputedStyle(element.querySelector(".total-amount")!).whiteSpace,
       color: getComputedStyle(element.querySelector(".receipt-title") ?? element).color,
       itemWrap: itemName ? getComputedStyle(itemName).overflowWrap : "",
       itemWordBreak: itemName ? getComputedStyle(itemName).wordBreak : "",
@@ -189,8 +317,13 @@ test("printer test slip uses the centered 48 mm profile and word-safe item layou
   expect(layout.width).toBeCloseTo((48 * 96) / 25.4, 1);
   expect(layout.paddingLeft).toBeCloseTo((2 * 96) / 25.4, 1);
   expect(layout.paddingRight).toBeCloseTo(layout.paddingLeft, 1);
-  expect(layout.fontSize).toBe(12);
-  expect(layout.titleFontSize).toBeCloseTo(19.8, 1);
+  expect(layout.fontSize).toBe(10);
+  expect(layout.titleFontSize).toBeCloseTo(16.5, 1);
+  expect(layout.itemFontSize).toBeCloseTo(13, 1);
+  expect(layout.amountFontSize).toBeCloseTo(11, 1);
+  expect(layout.amountWidth).toBeCloseTo((24 * 96) / 25.4, 1);
+  expect(layout.totalFontSize).toBeCloseTo(14, 1);
+  expect(layout.totalWhiteSpace).toBe("nowrap");
   expect(layout.color).toBe("rgb(0, 0, 0)");
   expect(layout.itemWrap).toBe("normal");
   expect(layout.itemWordBreak).toBe("normal");
@@ -312,10 +445,14 @@ test("reprinting a committed order prints saved session totals without committin
   await expect(printFrame).toHaveAttribute("title", "Order DO-PRINT-001");
   const content = page.frameLocator('iframe[data-receipt-print-frame="true"]');
   await expect(content.locator("body")).toContainText("REPRINT");
-  await expect(content.locator("body")).toContainText("DO-PRINT-001");
-  await expect(content.locator("body")).toContainText("PHP 350.00");
+  await expect(content.locator("body")).not.toContainText("DO-PRINT-001");
+  await expect(content.locator("body")).not.toContainText("PHP 350.00");
   await expect(content.locator(".receipt-page")).toHaveCount(2);
-  await expect(content.locator(".kitchen-station-title")).toHaveText(["HOT KITCHEN", "ROLL KITCHEN"]);
+  await expect(content.locator(".order-details .details-line")).toHaveText([
+    "T4 · Hot · Test Cashier",
+    "T4 · Roll · Test Cashier"
+  ]);
+  await expect(content.locator("body")).not.toContainText("DO-PRINT-001");
   await expect(page.locator("body")).toHaveAttribute("data-print-count", "1");
   expect(writeRequests).toEqual([]);
   await finishReceiptPrint(page);
@@ -397,12 +534,12 @@ test("takeout prints its kitchen slip before checkout and the receipt after paym
   await expect(orderSlipFrame).toHaveCount(1);
   const transactionNumber = (await orderSlipFrame.getAttribute("title"))?.replace("Order ", "");
   const orderSlip = page.frameLocator('iframe[data-receipt-print-frame="true"][title^="Order KTN-"]');
-  await expect(orderSlip.locator(".kitchen-station-title")).toHaveText(["ROLL KITCHEN"]);
-  await expect(orderSlip.locator("body")).toContainText(transactionNumber ?? "");
+  await expect(orderSlip.locator(".order-details .details-line")).toContainText("Roll");
+  await expect(orderSlip.locator("body")).not.toContainText(transactionNumber ?? "");
   await finishReceiptPrint(page);
 
   const payment = page.getByRole("dialog", { name: "Payment" });
-  await payment.getByRole("button", { name: "Cash", exact: true }).click();
+  await expect(payment.getByRole("button", { name: "Cash", exact: true })).toHaveCount(0);
   await payment.getByLabel("Enter Amount Received").fill("150");
 
   await payment.getByRole("button", { name: "Complete payment" }).click();
@@ -414,7 +551,7 @@ test("takeout prints its kitchen slip before checkout and the receipt after paym
   const printFrame = page.locator('iframe[data-receipt-print-frame="true"]').last();
   await expect(printFrame).toHaveAttribute("title", `Receipt ${transactionNumber}`);
   const content = page.frameLocator(`iframe[data-receipt-print-frame="true"][title="Receipt ${transactionNumber}"]`);
-  await expect(content.locator("body")).toContainText(transactionNumber ?? "");
-  await expect(content.locator("body")).toContainText("PAID");
+  await expect(content.locator("body")).not.toContainText(transactionNumber ?? "");
+  await expect(content.locator("body")).not.toContainText("PAID");
   await finishReceiptPrint(page);
 });

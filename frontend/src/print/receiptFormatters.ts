@@ -10,6 +10,10 @@ export function formatCurrency(value: number) {
   return `${value < 0 ? "-" : ""}PHP ${absoluteValue}`;
 }
 
+export function formatLineAmount(value: number) {
+  return formatCurrency(value).replace(/^(-?)PHP /, "$1");
+}
+
 export function formatDateTime(value: string | Date | null | undefined) {
   if (!value) return "";
   const date = formatManilaDateTime(value, { month: "short" });

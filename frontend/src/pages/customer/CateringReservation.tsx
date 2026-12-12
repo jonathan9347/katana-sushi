@@ -1,23 +1,12 @@
 import { FormEvent, ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
-import { Banknote, Check, CheckCircle2, Clock3, Copy, CreditCard, Landmark, LoaderCircle, Send, ShieldCheck, ShoppingBag, Smartphone, X } from "lucide-react";
+import { Check, CheckCircle2, Clock3, Send, ShieldCheck, ShoppingBag, X } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
+import { Link } from "react-router-dom";
 import { Dialog } from "../../components/ui/dialog";
 import BackToHome from "../../components/layout/BackToHome";
 import { api, resolveImageUrl } from "../../lib/api";
-import { getApiErrorMessage } from "../../lib/errors";
-import {
-  clearCustomerPaymentAttempt,
-  createPaymentIntent,
-  formatPayMongoMethods,
-  getOrCreateCustomerPaymentAttempt,
-  paymentPagePath,
-  saveCustomerPaymentIntentReference,
-  usePaymentConfig,
-  verifyPayment,
-  type PaymentMethod
-} from "../../lib/payment";
 import { isFutureManilaReservationTime, todayManilaDateKey } from "../../lib/dateTime";
+import { getApiErrorMessage } from "../../lib/errors";
 import { defaultSystemSettings, fetchSystemSettings } from "../../lib/systemSettings";
 import "./CateringReservation.css";
 import "./ReservationForm.css";
@@ -51,14 +40,6 @@ type CateringPackage = {
     galleryImages?: string[];
   } | null;
   imageUrl: string | null;
-};
-
-type SuccessState = {
-  reservationId: string;
-  packageTotal: number;
-  paidAmount: number;
-  remainingBalance: number;
-  paymentPlan: "downpayment" | "full_payment";
 };
 
 type CateringModalProps = {
@@ -361,8 +342,7 @@ export default function CateringReservation() {
     customer_email: string;
     event_type: string;
     event_type_other: string;
-    payment_method: PaymentMethod;
-    payment_plan: "" | "downpayment" | "full_payment";
+    payment_plan_percent: 50 | 100;
     acknowledged: boolean;
   }>({
     event_date: earliestEventDate(),
@@ -376,22 +356,20 @@ export default function CateringReservation() {
     customer_email: "",
     event_type: "",
     event_type_other: "",
-    payment_method: "cash",
-    payment_plan: "",
+    payment_plan_percent: 50,
     acknowledged: false
   });
   const [notice, setNotice] = useState("");
-  const [isProcessingPayment, setIsProcessingPayment] = useState(false);
-  const navigate = useNavigate();
-  const paymentConfigQuery = usePaymentConfig();
-  const hostedCheckout = paymentConfigQuery.data?.hostedCheckout === true;
-  const onlineMethodsLabel = formatPayMongoMethods(paymentConfigQuery.data?.methods ?? []);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [cateringModal, setCateringModal] = useState<"inclusions" | "addons" | null>(null);
-  const [success, setSuccess] = useState<SuccessState | null>(null);
-  const [successCopied, setSuccessCopied] = useState(false);
-  const successDialogRef = useRef<HTMLElement | null>(null);
-  const paymentInFlightRef = useRef(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [submittedBooking, setSubmittedBooking] = useState<{
+    reference: string;
+    planPercent: number;
+    total: number;
+    requiredAmount: number;
+    remainingBalance: number;
+  } | null>(null);
 
   const packagesQuery = useQuery({
     queryKey: ["catering-packages"],
@@ -471,10 +449,10 @@ export default function CateringReservation() {
   const hasQuoteOnlyOptions = selectedPackages.some((item) => item?.items?.pricingType === "quote");
   const hasPricedOptions = selectedPackages.some((item) => item?.items?.pricingType !== "quote");
   const isZeroQuoteOnlyReservation = hasQuoteOnlyOptions;
-  const isFullPayment = form.payment_plan === "full_payment";
-  const isDownpayment = form.payment_plan === "downpayment";
   const subtotalTotal = Number(subtotal.toFixed(2));
   const totalPriceTotal = subtotalTotal;
+  const requiredAmountPreview = Number((totalPriceTotal * form.payment_plan_percent / 100).toFixed(2));
+  const balanceAfterPlanPreview = Number((totalPriceTotal - requiredAmountPreview).toFixed(2));
   const addonSubtotalTotal = Number(selectedPackages
     .filter((item) => ["tuna_add_on", "salmon_add_on"].includes(getStationType(item)))
     .reduce((sum, item) => {
@@ -482,24 +460,9 @@ export default function CateringReservation() {
       return sum + getPackagePrice(item, quantity);
     }, 0).toFixed(2));
   const packageSubtotalTotal = Number((totalPriceTotal - addonSubtotalTotal).toFixed(2));
-  const paymentAmountTotal = isZeroQuoteOnlyReservation
-    ? 0
-    : isFullPayment
-      ? totalPriceTotal
-      : isDownpayment
-        ? Number((totalPriceTotal * 0.5).toFixed(2))
-        : 0;
-  const remainingTotal = Number((totalPriceTotal - paymentAmountTotal).toFixed(2));
-
   function setField(field: keyof typeof form, value: any) {
     setForm((current) => ({ ...current, [field]: value }));
   }
-
-  useEffect(() => {
-    if (!paymentConfigQuery.data) return;
-    const method: PaymentMethod = paymentConfigQuery.data.hostedCheckout ? "paymongo" : "cash";
-    setForm((current) => (current.payment_method === method ? current : { ...current, payment_method: method }));
-  }, [paymentConfigQuery.data]);
 
   function toggleAddon(stationId: string, selected: boolean) {
     const packageOption = packagesByStation[stationId]?.[0];
@@ -600,10 +563,6 @@ export default function CateringReservation() {
       return "Whole Tuna can only be booked by itself.";
     }
 
-    if (!form.payment_plan) {
-      return "Choose a payment option.";
-    }
-
     if (!form.acknowledged) {
       return "Please confirm that you understand staff approval is required.";
     }
@@ -611,279 +570,94 @@ export default function CateringReservation() {
     return null;
   }
 
-  /**
-   * PayMongo flow: save the request first (awaiting payment), then send the
-   * customer to PayMongo's checkout. The server records the payment from
-   * PayMongo's webhook, so closing the tab after paying is safe.
-   */
-  async function submitAndPayWithPayMongo(
-    bookingPayload: Record<string, unknown>,
-    reservationReference: string,
-    paymentPurpose: "downpayment" | "full_payment"
-  ) {
-    if (paymentConfigQuery.data?.available === false) {
-      throw new Error("Online payment is temporarily unavailable. Please try again later or contact us.");
-    }
-
-    const booking = await api.post<{
-      reservation_id: string;
-      paid_amount: number;
-      remaining_balance: number;
-      package_total: number;
-      initial_payment_due: number;
-      payment_plan: "downpayment" | "full_payment";
-    }>("/api/catering/reservations", {
-      ...bookingPayload,
-      payment_method: "paymongo",
-      reservation_id: reservationReference
-    });
-    const reservationId = booking.data.reservation_id;
-
-    if (booking.data.initial_payment_due <= 0) {
-      clearCustomerPaymentAttempt("catering", reservationId);
-      setSuccess({
-        reservationId,
-        packageTotal: booking.data.package_total,
-        paidAmount: booking.data.paid_amount,
-        remainingBalance: booking.data.remaining_balance,
-        paymentPlan: booking.data.payment_plan
-      });
-      setDetailsOpen(false);
-      return;
-    }
-
-    try {
-      const intent = await createPaymentIntent({
-        amount: booking.data.initial_payment_due,
-        paymentMethod: "paymongo",
-        bookingId: reservationId,
-        reservationType: "catering",
-        purpose: paymentPurpose
-      });
-      if (intent.alreadyPaid) {
-        navigate(`/payment/return?reference=${encodeURIComponent(intent.referenceId)}`);
-        return;
-      }
-      if (!intent.success || !intent.referenceId) {
-        throw new Error(intent.message || "Unable to open the payment page.");
-      }
-      saveCustomerPaymentIntentReference("catering", reservationId, intent.referenceId);
-      navigate(paymentPagePath(intent.referenceId));
-    } catch (error) {
-      throw new Error(
-        `Your request ${reservationId} is saved, but the payment page could not open: ${getApiErrorMessage(error, "please try again")}. You can pay from the booking status page.`
-      );
-    }
-  }
-
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (paymentInFlightRef.current) {
-      return;
-    }
-
-    paymentInFlightRef.current = true;
-    setNotice("");
-    setIsProcessingPayment(true);
-
-    if (!/^09\d{9}$/.test(form.customer_phone)) {
-      setNotice("Enter a valid Philippine mobile number starting with 09.");
-      setIsProcessingPayment(false);
-      paymentInFlightRef.current = false;
-      return;
-    }
-
     const bookingDetailsError = getBookingDetailsError();
     if (bookingDetailsError) {
       setNotice(bookingDetailsError);
-      setIsProcessingPayment(false);
-      paymentInFlightRef.current = false;
       return;
     }
 
+    const primaryPackage = selectedPackages[0];
+    if (!primaryPackage) {
+      setNotice("Choose at least one catering package.");
+      return;
+    }
+
+    setNotice("");
+    setIsSubmitting(true);
     try {
-      const bookingPayload = {
-        customer_name: form.customer_name,
-        customer_phone: form.customer_phone,
-        customer_email: form.customer_email,
-        event_date: form.event_date,
-        event_time: form.event_time,
-        event_type_other: form.event_type === "Others" ? form.event_type_other.trim() : null,
-        package_quantities: Object.fromEntries(
-          selectedPackages
-            .filter((item): item is CateringPackage => Boolean(item) && isPerUnitPackage(item))
-            .map((item) => [item.id, Number(form.package_quantities[item.id])])
-        ),
-        headcount: headcountNumber,
-        venue_address: form.venue_address,
-        package_id: form.package_by_station[form.station_types[0]] ?? "",
-        package_ids: form.station_types.map((stationId) => form.package_by_station[stationId]).filter(Boolean),
-        payment_method: form.payment_method,
-        payment_plan: form.payment_plan,
-        event_type: form.event_type
-      };
-      const attempt = await getOrCreateCustomerPaymentAttempt(
-        "catering",
-        bookingPayload,
-        undefined,
-        form.payment_plan
-      );
-      const paymentPurpose = form.payment_plan === "full_payment" ? "full_payment" : "downpayment";
-
-      if (form.payment_method === "paymongo") {
-        await submitAndPayWithPayMongo(bookingPayload, attempt.bookingId, paymentPurpose);
-        return;
-      }
-
-      const intent = await createPaymentIntent({
-        amount: paymentAmountTotal,
-        paymentMethod: form.payment_method,
-        bookingId: attempt.bookingId,
-        reservationType: "catering",
-        purpose: paymentPurpose,
-        idempotencyKey: attempt.idempotencyKey,
-        description: `${paymentPurpose === "full_payment" ? "Package payment" : "Package downpayment"} for catering ${attempt.bookingId}`
-      });
-      if (!intent.success) {
-        throw new Error(intent.message || "Unable to start the initial payment.");
-      }
-      saveCustomerPaymentIntentReference("catering", attempt.bookingId, intent.referenceId);
-      const verification = await verifyPayment({
-        referenceId: intent.referenceId,
-        bookingId: attempt.bookingId,
-        gatewayData: {
-          amount: paymentAmountTotal,
-          paymentMethod: form.payment_method,
-          purpose: paymentPurpose,
-          reservationType: "catering",
-          paymentPlan: paymentPurpose
-        }
-      });
-      if (!verification.success || verification.status !== "paid") {
-        throw new Error(verification.message || "Initial payment could not be verified. Your reservation was not submitted.");
-      }
-
       const response = await api.post<{
         reservation_id: string;
-        paid_amount: number;
-        remaining_balance: number;
+        required_payment_amount: number;
         package_total: number;
-        payment_plan: "downpayment" | "full_payment";
-      }>(
-        "/api/catering/reservations",
-        {
-          ...bookingPayload,
-          reservation_id: attempt.bookingId,
-          payment_transaction_id: verification.transactionId
-        }
-      );
+        remaining_balance: number;
+        payment_plan_percent: number;
+      }>("/api/catering/reservations", {
+        customer_name: form.customer_name.trim(),
+        customer_phone: form.customer_phone,
+        customer_email: form.customer_email.trim(),
+        event_date: form.event_date,
+        event_time: form.event_time,
+        headcount: headcountNumber,
+        venue_address: form.venue_address.trim(),
+        event_type: form.event_type,
+        event_type_other: form.event_type_other.trim() || undefined,
+        package_id: primaryPackage.id,
+        package_ids: selectedPackages.map((item) => item.id),
+        package_quantities: Object.fromEntries(
+          Object.entries(form.package_quantities)
+            .filter(([packageId]) => selectedPackages.some((item) => item.id === packageId))
+            .map(([packageId, quantity]) => [packageId, Number(quantity)])
+        ),
+        payment_plan: form.payment_plan_percent === 100 ? "full_payment" : "downpayment"
+      });
 
-      clearCustomerPaymentAttempt("catering", attempt.bookingId);
-      setSuccess({
-        reservationId: response.data.reservation_id,
-        packageTotal: response.data.package_total,
-        paidAmount: response.data.paid_amount,
-        remainingBalance: response.data.remaining_balance,
-        paymentPlan: response.data.payment_plan
+      setSubmittedBooking({
+        reference: response.data.reservation_id,
+        planPercent: response.data.payment_plan_percent,
+        total: Number(response.data.package_total),
+        requiredAmount: Number(response.data.required_payment_amount),
+        remainingBalance: Number(response.data.remaining_balance)
       });
       setDetailsOpen(false);
     } catch (error) {
-      setNotice(getApiErrorMessage(error, "Unable to create catering reservation. Please verify your details and try again."));
+      setNotice(getApiErrorMessage(error, "Unable to submit your catering booking. Please try again."));
     } finally {
-      paymentInFlightRef.current = false;
-      setIsProcessingPayment(false);
+      setIsSubmitting(false);
     }
   }
 
-  async function copySuccessId() {
-    if (!success) return;
-    await navigator.clipboard.writeText(success.reservationId);
-    setSuccessCopied(true);
-    window.setTimeout(() => setSuccessCopied(false), 1800);
-  }
-
-  function closeSuccess() {
-    setSuccess(null);
-    setSuccessCopied(false);
-  }
-
-  useEffect(() => {
-    if (!success) return;
-    successDialogRef.current?.focus();
-    const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") closeSuccess();
-    };
-    document.addEventListener("keydown", closeOnEscape);
-    return () => document.removeEventListener("keydown", closeOnEscape);
-  }, [success]);
-
-  if (success) {
+  if (submittedBooking) {
     return (
-      <div
-        className="customer-pickup-success-backdrop"
-        onMouseDown={(event) => {
-          if (event.target === event.currentTarget) closeSuccess();
-        }}
-      >
-        <section
-          ref={successDialogRef}
-          className="customer-pickup-success"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="catering-success-title"
-          tabIndex={-1}
-        >
-          <button type="button" className="customer-pickup-success-close" aria-label="Close dialog" onClick={closeSuccess}><X aria-hidden="true" /></button>
-          <div className="customer-pickup-success-icon" style={{ background: "#dcfce7", color: "#1f7a45" }}>
-            <CheckCircle2 aria-hidden="true" />
+      <main className="min-h-screen bg-[#1c1214] px-4 py-10 text-white sm:py-16">
+        <section className="mx-auto max-w-2xl rounded-2xl border border-white/10 bg-white p-6 text-[#1c1214] shadow-2xl sm:p-9">
+          <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-emerald-100 text-emerald-700">
+            <CheckCircle2 className="h-8 w-8" aria-hidden="true" />
           </div>
-          <p className="customer-pickup-success-eyebrow">CATERING RESERVATION</p>
-          <h2 id="catering-success-title">Your request is sent.</h2>
-          <p className="customer-pickup-success-copy">Staff will review your catering request and confirm the next steps. A payment has been recorded and any remaining balance will be settled before the event.</p>
-          <div className="customer-pickup-reference-chip">
-            <strong>{success.reservationId}</strong>
-            <button type="button" onClick={() => void copySuccessId()}><Copy aria-hidden="true" /> Copy</button>
-          </div>
-          {successCopied && <p className="customer-pickup-copy-message" role="status">Reference copied</p>}
-          <div className="customer-pickup-success-details">
-            <div className="customer-pickup-success-detail"><span>Package total</span><strong>{money(success.packageTotal)}</strong></div>
-            <div className="customer-pickup-success-detail"><span>Initial payment</span><strong>{money(success.paidAmount)}</strong></div>
-            <div className="customer-pickup-success-detail"><span>Remaining balance</span><strong>{money(success.remainingBalance)}</strong></div>
-          </div>
-          <div className="mt-4 text-left">
-            <p className="mb-2 text-xs font-semibold uppercase tracking-[0.16em] text-[#6b7280]">Initial payment received</p>
-            <div className="mb-2 flex items-center justify-between text-sm text-[var(--customer-text)]">
-              <span>{success.packageTotal > 0 ? Math.round((success.paidAmount / success.packageTotal) * 100) : 0}%</span>
-              <strong>{money(success.paidAmount)}</strong>
+          <p className="mt-5 text-center text-xs font-black uppercase tracking-[0.18em] text-[#a82e27]">Request received</p>
+          <h1 className="mt-2 text-center text-2xl font-black sm:text-3xl">Your catering booking is under review</h1>
+          <p className="mx-auto mt-3 max-w-xl text-center text-sm leading-6 text-[#62585b]">
+            No payment was collected with this request. Our staff will review your event and contact you to arrange cash payment outside the system.
+          </p>
+          <dl className="mt-7 grid gap-3 rounded-xl bg-[#f7f5f5] p-4 sm:grid-cols-2 sm:p-5">
+            <div className="sm:col-span-2">
+              <dt className="text-xs font-bold uppercase tracking-wide text-[#7b6f72]">Booking reference</dt>
+              <dd className="mt-1 break-all text-lg font-black" data-testid="catering-booking-reference">{submittedBooking.reference}</dd>
             </div>
-            <div role="progressbar" aria-label="Package amount paid" aria-valuemin={0} aria-valuemax={100} aria-valuenow={success.packageTotal > 0 ? Math.min(100, Math.round((success.paidAmount / success.packageTotal) * 100)) : 0} className="h-2 overflow-hidden rounded-full bg-emerald-950/15">
-              <div className="h-full bg-emerald-500" style={{ width: `${success.packageTotal > 0 ? Math.min(100, (success.paidAmount / success.packageTotal) * 100) : 0}%` }} />
-            </div>
+            <div><dt className="text-xs font-bold uppercase tracking-wide text-[#7b6f72]">Total</dt><dd className="mt-1 font-bold">{money(submittedBooking.total)}</dd></div>
+            <div><dt className="text-xs font-bold uppercase tracking-wide text-[#7b6f72]">Payment plan</dt><dd className="mt-1 font-bold">Pay {submittedBooking.planPercent}%</dd></div>
+            <div><dt className="text-xs font-bold uppercase tracking-wide text-[#7b6f72]">Amount required after review</dt><dd className="mt-1 font-bold">{money(submittedBooking.requiredAmount)}</dd></div>
+            <div><dt className="text-xs font-bold uppercase tracking-wide text-[#7b6f72]">Amount recorded</dt><dd className="mt-1 font-bold">{money(0)}</dd></div>
+            <div className="sm:col-span-2"><dt className="text-xs font-bold uppercase tracking-wide text-[#7b6f72]">Current balance before any payment</dt><dd className="mt-1 font-bold">{money(submittedBooking.remainingBalance)}</dd></div>
+          </dl>
+          <div className="mt-6 flex justify-center">
+            <Link to={`/reservation/status?bookingId=${encodeURIComponent(submittedBooking.reference)}`} className="customer-btn-primary inline-flex items-center gap-2 px-5 py-3">
+              Check booking status
+            </Link>
           </div>
-          <button type="button" className="customer-pickup-success-primary" onClick={() => {
-            setSuccess(null);
-            setSuccessCopied(false);
-            setForm((current) => ({
-              ...current,
-              event_date: earliestEventDate(),
-              event_time: "",
-              venue_address: "",
-              station_types: [],
-              package_by_station: {},
-              package_quantities: {},
-              customer_name: "",
-              customer_phone: "",
-              customer_email: "",
-              event_type: "",
-              event_type_other: "",
-              payment_method: "cash",
-              payment_plan: "",
-              acknowledged: false
-            }));
-          }}>MAKE ANOTHER BOOKING</button>
-          <Link className="customer-pickup-success-link" to={`/reservation/status?bookingId=${encodeURIComponent(success.reservationId)}`} onClick={() => setSuccess(null)}>View reservation status →</Link>
         </section>
-      </div>
+      </main>
     );
   }
 
@@ -891,7 +665,7 @@ export default function CateringReservation() {
     <main className="w-full px-4 pt-3 pb-24 md:px-6 md:pb-4 lg:px-3 lg:pb-3">
       <section className="w-full">
         <div className="w-full">
-          <form className="w-full">
+          <div className="w-full">
             <div className="grid w-full items-start gap-6 min-[1001px]:grid-cols-[minmax(0,1fr)_400px] min-[1001px]:gap-3">
             <div>
             <BackToHome className="mb-3" />
@@ -1215,89 +989,46 @@ export default function CateringReservation() {
                   </p>
                 )}
 
-                <section className="catering-booking-payment">
-                  <h3>Payment option</h3>
-                  {isZeroQuoteOnlyReservation ? (
-                    <p className="mt-2 text-xs text-[var(--customer-muted)]">Custom-quote options must be arranged through a catering inquiry.</p>
-                  ) : !hasPricedOptions ? (
-                    <p className="mt-2 text-xs text-[var(--customer-muted)]">Select a priced option to see payment choices.</p>
-                  ) : (
-                    <div className="mt-2 grid grid-cols-2 gap-2" role="group" aria-label="Catering payment plan">
-                      {([
-                        { value: "downpayment", title: "Pay 50% now", subtitle: "Balance due later", amount: Number((totalPriceTotal * 0.5).toFixed(2)), selected: isDownpayment },
-                        { value: "full_payment", title: "Pay in full", subtitle: "No balance later", amount: totalPriceTotal, selected: isFullPayment }
-                      ] as const).map((option) => (
-                        <button
-                          key={option.value}
-                          type="button"
-                          aria-pressed={option.selected}
-                          onClick={() => setField("payment_plan", option.value)}
-                          className={`catering-booking-payment-option${option.selected ? " is-selected" : ""}`}
-                        >
-                          <span className="block text-sm font-bold">{option.title}</span>
-                          <span className="mt-1 block text-xs text-[var(--customer-muted)]">{option.subtitle}</span>
-                          <span className="mt-2 block text-sm font-bold text-katana-red">{money(option.amount)}</span>
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </section>
-
-                {paymentAmountTotal > 0 && hostedCheckout && (
-                  <section className="catering-booking-payment-method">
-                    <h3>Payment method</h3>
-                    <div className="mt-2">
-                      <div className="catering-booking-online-option" aria-label="Pay online with PayMongo">
-                        <CreditCard className="h-4 w-4 shrink-0" aria-hidden="true" />
-                        <span>
-                          <strong>Pay online</strong>
-                          <small>{onlineMethodsLabel || "QR Ph, card, GCash, or Maya"} via PayMongo</small>
-                        </span>
-                        {paymentConfigQuery.data?.testMode && <em>Test mode</em>}
-                      </div>
-                    </div>
-                  </section>
-                )}
-
-                {paymentAmountTotal > 0 && !hostedCheckout && (
-                  <section className="catering-booking-payment-method">
-                    <h3>Payment method</h3>
-                    <div className="mt-2 grid grid-cols-3 gap-2">
-                      {([
-                        { id: "cash", label: "Cash", icon: <Banknote className="h-4 w-4" aria-hidden="true" />, disabled: false },
-                        { id: "gcash", label: "GCash", icon: <Smartphone className="h-4 w-4" aria-hidden="true" />, disabled: true },
-                        { id: "bank_transfer", label: "BPI", icon: <Landmark className="h-4 w-4" aria-hidden="true" />, disabled: true }
-                      ] as const).map((option) => (
-                        <button
-                          type="button"
-                          key={option.id}
-                          aria-pressed={form.payment_method === option.id}
-                          onClick={() => !option.disabled && setField("payment_method", option.id)}
-                          disabled={option.disabled}
-                          className={`catering-booking-method-option${form.payment_method === option.id ? " is-selected" : ""}${option.disabled ? " is-disabled" : ""}`}
-                        >
-                          <span className="flex items-center gap-1">{option.icon}{option.label}</span>
-                          {option.disabled && <span className="text-[9px] uppercase tracking-wide">Coming soon</span>}
-                        </button>
-                      ))}
-                    </div>
-                  </section>
-                )}
-
               </div>
               <footer className="catering-booking-actions">
                 <section className="catering-booking-price-summary">
                   <h3>Price breakdown</h3>
                   <div><span>Package subtotal</span><strong>{money(packageSubtotalTotal)}</strong></div>
                   <div><span>Add-ons</span><strong>{money(addonSubtotalTotal)}</strong></div>
-                  <div><span>Initial payment required to submit</span><strong>{money(paymentAmountTotal)}</strong></div>
-                  {!isZeroQuoteOnlyReservation && (
-                    <div><span>Balance due later before added fees</span><strong>{money(remainingTotal)}</strong></div>
-                  )}
                   <div className="catering-booking-price-total">
                     <span>Total</span><strong>{money(totalPriceTotal)}</strong>
                   </div>
                 </section>
+                <fieldset className="grid gap-3 rounded-lg border border-[var(--customer-border)] p-4">
+                  <legend className="px-1 text-sm font-bold text-[var(--customer-text)]">Choose your payment plan</legend>
+                  {[50, 100].map((planPercent) => {
+                    const requiredAmount = Number((totalPriceTotal * planPercent / 100).toFixed(2));
+                    const balance = Number((totalPriceTotal - requiredAmount).toFixed(2));
+                    return (
+                      <label key={planPercent} className="flex cursor-pointer items-start gap-3 rounded-md border border-[var(--customer-border)] bg-white/5 p-3">
+                        <input
+                          type="radio"
+                          name="catering-payment-plan"
+                          value={planPercent}
+                          checked={form.payment_plan_percent === planPercent}
+                          onChange={() => setField("payment_plan_percent", planPercent as 50 | 100)}
+                          className="mt-1 h-4 w-4 accent-katana-red"
+                        />
+                        <span className="flex-1">
+                          <span className="flex flex-wrap items-center justify-between gap-2 font-bold text-[var(--customer-text)]">
+                            <span>Pay {planPercent}%</span><span>{money(requiredAmount)}</span>
+                          </span>
+                          <span className="mt-1 block text-xs text-[var(--customer-muted)]">
+                            {planPercent === 50 ? `Remaining balance: ${money(balance)}.` : "No remaining balance after the required amount."} No payment is taken when you submit.
+                          </span>
+                        </span>
+                      </label>
+                    );
+                  })}
+                  <p className="text-xs text-[var(--customer-muted)]">
+                    Your payment amount is calculated from the final booking total. Staff will contact you after reviewing the request.
+                  </p>
+                </fieldset>
                 <label className="catering-booking-ack">
                   <input checked={form.acknowledged} className="mt-1 h-4 w-4 accent-katana-red" type="checkbox" onChange={(event) => setField("acknowledged", event.target.checked)} />
                   I understand this reservation is pending staff approval.
@@ -1320,21 +1051,19 @@ export default function CateringReservation() {
                     event.currentTarget.style.setProperty("--booking-ripple-y", `${event.clientY - bounds.top}px`);
                   }}
                   className="catering-booking-submit customer-btn-primary"
-                  disabled={selectedStationCount === 0 || !form.acknowledged || isProcessingPayment}
+                  disabled={selectedStationCount === 0 || !form.acknowledged}
                 >
-                  {isProcessingPayment
-                    ? <LoaderCircle className="catering-booking-spinner" aria-hidden="true" />
-                    : <Send className="h-4 w-4" aria-hidden="true" />}
-                  {isProcessingPayment ? "Submitting..." : "Review request"}
+                  <Send className="h-4 w-4" aria-hidden="true" />
+                  Review request
                 </button>
-                <p className="text-center text-xs text-[var(--customer-muted)]">
-                  Staff may add a mobilization fee for the remaining balance.
+                <p className="text-center text-xs text-[var(--customer-muted)]" role="status">
+                  Staff review your request and contact you to arrange payment in cash.
                 </p>
                 {notice && <p className="rounded-md bg-red-50 px-3 py-2 text-sm font-medium text-katana-red" role="alert">{notice}</p>}
               </footer>
             </aside>
           </div>
-        </form>
+        </div>
         {cateringModal === "inclusions" && (
           <CateringModal title="Sushi Station inclusions" onClose={() => setCateringModal(null)}>
             <div className="min-h-0 overflow-y-auto p-5">
@@ -1470,7 +1199,7 @@ export default function CateringReservation() {
         <Dialog
           open={detailsOpen}
           title="Your contact details"
-          onClose={() => !isProcessingPayment && setDetailsOpen(false)}
+          onClose={() => setDetailsOpen(false)}
           overlayClassName="!items-center !px-3 !py-4 sm:!px-5"
           panelClassName="!max-h-[calc(100vh-32px)] !max-w-[430px] !overflow-hidden !rounded-[24px] !border-0 !bg-white !p-0 !shadow-[0_24px_80px_rgba(36,26,28,0.12)] [&>div:first-child]:!hidden [&>div:last-child]:!bg-white [&>div:last-child]:!p-0 [&>div:last-child]:!overflow-y-auto"
         >
@@ -1485,8 +1214,7 @@ export default function CateringReservation() {
                 type="button"
                 aria-label="Close dialog"
                 className="catering-contact-close"
-                onClick={() => !isProcessingPayment && setDetailsOpen(false)}
-                disabled={isProcessingPayment}
+                onClick={() => setDetailsOpen(false)}
               >
                 <X aria-hidden="true" />
               </button>
@@ -1550,36 +1278,27 @@ export default function CateringReservation() {
                   <span className="catering-contact-summary-name">{form.station_types.map((id) => allStations.find((station) => station.id === id)?.name).filter(Boolean).join(", ") || "No station selected"}</span>
                   <span className="catering-contact-summary-total">Total {money(totalPriceTotal)}</span>
                 </div>
-                <div className="catering-contact-summary-row">
-                  <span>{form.payment_plan === "full_payment" ? "Full package payment" : "50% of package total"} {hostedCheckout ? "paid now on PayMongo" : "required before submission"}</span>
-                  <span className="catering-contact-summary-amount">{money(paymentAmountTotal)}</span>
+                <div className="mt-2 grid gap-1 text-sm text-[var(--customer-muted)]">
+                  <p>Payment plan: Pay {form.payment_plan_percent}%</p>
+                  <p>Amount required after review: {money(requiredAmountPreview)}</p>
+                  <p>Remaining balance: {money(balanceAfterPlanPreview)}</p>
+                  <p>No payment is collected when you submit this request.</p>
                 </div>
-                {!isZeroQuoteOnlyReservation && (
-                  <div className="catering-contact-summary-row">
-                    <span>Remaining package balance before any staff-added fee</span>
-                    <span className="catering-contact-summary-balance">{money(remainingTotal)}</span>
-                  </div>
-                )}
               </div>
-              {notice && <p className="catering-contact-notice" role="alert">{notice}</p>}
+              <p className="catering-contact-notice" role="status">
+                Staff will review your booking and contact you to arrange cash payment outside the system.
+              </p>
               <button
                 type="submit"
                 className="catering-contact-submit"
-                disabled={isProcessingPayment}
+                disabled={isSubmitting}
               >
-                {isProcessingPayment
-                  ? hostedCheckout ? "Opening secure checkout..." : "Processing payment..."
-                  : isZeroQuoteOnlyReservation
-                    ? "Select priced packages"
-                    : paymentAmountTotal > 0
-                      ? hostedCheckout ? `Continue to payment (${money(paymentAmountTotal)})` : "Pay and submit request"
-                      : "Choose a payment option"}
+                {isSubmitting ? "Submitting booking..." : "Submit booking request"}
               </button>
               <button
                 type="button"
                 className="catering-contact-back-link"
                 onClick={() => setDetailsOpen(false)}
-                disabled={isProcessingPayment}
               >
                 Back
               </button>

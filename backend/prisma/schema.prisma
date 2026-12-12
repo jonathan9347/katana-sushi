@@ -826,6 +826,8 @@ model ReservationPayment {
   source                  String   @default("staff")
   recorded_by_id          String?
   override_reason         String?
+  note                    String?
+  idempotency_key         String?  @unique(map: "reservation_payments_idempotency_key_key")
   received_at             DateTime @default(now())
   created_at              DateTime @default(now())
 

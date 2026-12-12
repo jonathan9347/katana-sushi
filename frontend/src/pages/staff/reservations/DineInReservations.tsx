@@ -7,6 +7,7 @@ import { Dialog } from "../../../components/ui/dialog";
 import { BookingDetailsDrawer } from "../../../components/ui/BookingDetailsDrawer";
 import { ReservationDetailsModal } from "../../../components/ui/ReservationDetailsModal";
 import type { ReservationReceiptData } from "../../../components/ui/ReservationReceipt";
+import { CateringManualPaymentDialog } from "../catering/CateringManualPaymentDialog";
 import { MiniCalendar } from "../../../components/ui/MiniCalendar";
 import { Button } from "../../../components/ui/button";
 import { api } from "../../../lib/api";
@@ -70,6 +71,10 @@ type CateringPaymentRecord = {
   mobilization_fee?: number;
   total_price: number;
   payment_plan?: string;
+  payment_plan_percent?: number | null;
+  required_payment_amount?: number | null;
+  amount_due_to_confirm?: number | null;
+  net_paid?: number;
   downpayment_amount?: number;
   downpayment_status?: string;
   remaining_balance?: number;
@@ -77,17 +82,72 @@ type CateringPaymentRecord = {
   payment_status?: string;
   status: string;
   headcount: number;
-  payment_history?: Array<{ id: string; payment_stage: string; method: string; amount: number; reference_number?: string | null }>;
+  payment_history?: Array<{
+    id: string;
+    payment_stage: string;
+    method: string;
+    amount: number;
+    reference_number?: string | null;
+    recorded_by_id?: string | null;
+    note?: string | null;
+    received_at?: string | null;
+  }>;
   inquiry?: {
     venue_type?: string | null;
     event_type?: string | null;
     event_type_other?: string | null;
     message?: string | null;
+    status?: string;
   } | null;
   package?: { name?: string | null } | null;
   package_snapshot?: unknown;
   created_at?: string;
 };
+
+function toCateringReceiptData(record: CateringPaymentRecord): ReservationReceiptData {
+  return {
+    id: record.id,
+    type: "catering",
+    reference: record.reservation_id,
+    reservation_id: record.reservation_id,
+    booking_id: record.reservation_id,
+    customer_name: record.customer_name,
+    phone: record.customer_phone,
+    email: record.customer_email,
+    date: record.confirmed_date,
+    event_date: record.confirmed_date,
+    time: record.event_time ?? undefined,
+    event_time: record.event_time,
+    guests: record.headcount,
+    headcount: record.headcount,
+    total_price: record.total_price,
+    package_total: record.package_total,
+    mobilization_fee: record.mobilization_fee,
+    status: record.status,
+    payment_plan: record.payment_plan,
+    payment_plan_percent: record.payment_plan_percent,
+    required_payment_amount: record.required_payment_amount,
+    amount_due_to_confirm: record.amount_due_to_confirm,
+    inquiry_status: record.inquiry?.status ?? null,
+    net_paid: record.net_paid,
+    downpayment_amount: record.downpayment_amount,
+    downpayment_status: record.downpayment_status,
+    remaining_balance: record.remaining_balance,
+    payment_status: record.payment_status ?? record.final_payment_status,
+    final_payment_status: record.final_payment_status,
+    payment_history: record.payment_history ?? [],
+    package_name: record.package?.name ?? null,
+    package_snapshot: record.package_snapshot,
+    special_requests: record.inquiry?.message ?? null,
+    event_type: record.inquiry?.event_type ?? null,
+    event_type_other: record.inquiry?.event_type_other ?? null,
+    venue_type: record.inquiry?.venue_type ?? null,
+    venue_address: record.inquiry?.venue_type ?? null,
+    created_at: record.created_at,
+    package_items: record.package_snapshot,
+    activity: []
+  };
+}
 
 type ReservationDrawer =
   | { type: "table"; item: StaffReservation }
@@ -130,7 +190,7 @@ function formatMoney(value: number) {
 
 function pickupPaymentNote(order: PickupOrder) {
   if (order.payment_plan === "pay_at_pickup") return "Pay at counter";
-  const method = order.payment_method ? humanizeEnum(order.payment_method) : "Online";
+  const method = order.payment_method ? humanizeEnum(order.payment_method) : "Unknown";
   return order.payment_status === "paid" ? `Paid via ${method}` : `${method} payment pending`;
 }
 
@@ -307,6 +367,9 @@ export default function DineInReservations() {
   const [pickupPrintPrompt, setPickupPrintPrompt] = useState<PickupOrder | null>(null);
   const [paymentReservation, setPaymentReservation] = useState<StaffReservation | null>(null);
   const [paymentReservationData, setPaymentReservationData] = useState<ReservationReceiptData | null>(null);
+  const [manualPaymentOpen, setManualPaymentOpen] = useState(false);
+  const [manualPaymentPrefill, setManualPaymentPrefill] = useState<number | undefined>();
+  const [endEventConfirmationOpen, setEndEventConfirmationOpen] = useState(false);
   const [cateringActionLoading, setCateringActionLoading] = useState(false);
   const previousPickupStatuses = useRef<Map<string, PickupOrder["status"]> | null>(null);
   const queryClient = useQueryClient();
@@ -528,44 +591,7 @@ export default function DineInReservations() {
       const record = response.data.reservations.find((item) => item.id === reservation.id);
       if (!record) throw new Error("The catering booking details could not be loaded.");
       setPaymentReservation(reservation);
-      setPaymentReservationData({
-        id: record.id,
-        type: "catering",
-        reference: record.reservation_id,
-        reservation_id: record.reservation_id,
-        booking_id: record.reservation_id,
-        customer_name: record.customer_name,
-        phone: record.customer_phone,
-        email: record.customer_email,
-        date: record.confirmed_date,
-        event_date: record.confirmed_date,
-        time: record.event_time ?? undefined,
-        event_time: record.event_time,
-        guests: record.headcount,
-        headcount: record.headcount,
-        total_price: record.total_price,
-        package_total: record.package_total,
-        mobilization_fee: record.mobilization_fee,
-        status: record.status,
-        payment_plan: record.payment_plan,
-        downpayment_amount: record.downpayment_amount,
-        downpayment_status: record.downpayment_status,
-        remaining_balance: record.remaining_balance,
-        payment_status: record.payment_status ?? record.final_payment_status,
-        final_payment_status: record.final_payment_status,
-        payment_history: record.payment_history ?? [],
-        package_name: record.package?.name ?? null,
-        package_snapshot: record.package_snapshot,
-        special_requests: record.inquiry?.message ?? null,
-        event_type: record.inquiry?.event_type ?? null,
-        event_type_other: record.inquiry?.event_type_other ?? null,
-        venue_type: record.inquiry?.venue_type ?? null,
-        venue_address: record.inquiry?.venue_type ?? null,
-        created_at: record.created_at,
-        package_items: record.package_snapshot,
-        activity: [],
-        net_paid: record.total_price - (record.remaining_balance ?? 0)
-      });
+      setPaymentReservationData(toCateringReceiptData(record));
       setDrawer(null);
     } catch (error) {
       window.alert(getApiErrorMessage(error, "Unable to load payment details."));
@@ -622,10 +648,30 @@ export default function DineInReservations() {
     }
   }
 
+  async function confirmCateringEndEvent() {
+    if (!paymentReservationData || Number(paymentReservationData.remaining_balance ?? 0) > 0) return;
+    await runCateringAction(
+      "complete",
+      async () => api.put(`/api/staff/catering/reservations/${paymentReservationData.id}/complete`),
+      "Catering event marked as completed.",
+      "Unable to complete the catering event. Please try again."
+    );
+    setEndEventConfirmationOpen(false);
+  }
+
+  async function refreshCateringPaymentDetails() {
+    await reservationsQuery.refetch();
+    if (!paymentReservation) return;
+    const response = await api.get<{ reservations: CateringPaymentRecord[] }>("/api/staff/catering/reservations");
+    const next = response.data.reservations.find((item) => item.id === paymentReservation.id);
+    if (!next) throw new Error("Payment was recorded, but the updated booking details could not be loaded.");
+    setPaymentReservationData(toCateringReceiptData(next));
+  }
+
   const cateringModalActions: Array<{ label: string; onClick: () => void; variant?: "default" | "outline" | "danger"; disabled?: boolean }> = paymentReservationData ? [
     ...(["pending", "pending_approval"].includes(normalizeStatus(paymentReservationData.status)) ? [
       {
-        label: "Approve event",
+        label: "Review booking",
         onClick: () => {
           const fee = window.prompt("Mobilization fee", "0");
           if (fee === null) return;
@@ -644,46 +690,10 @@ export default function DineInReservations() {
               });
               const refreshed = (await api.get<{ reservations: CateringPaymentRecord[] }>("/api/staff/catering/reservations")).data.reservations.find((item) => item.id === paymentReservationData.id);
               if (refreshed) {
-                setPaymentReservationData({
-                  ...paymentReservationData,
-                  id: refreshed.id,
-                  reference: refreshed.reservation_id,
-                  reservation_id: refreshed.reservation_id,
-                  booking_id: refreshed.reservation_id,
-                  customer_name: refreshed.customer_name,
-                  phone: refreshed.customer_phone,
-                  email: refreshed.customer_email,
-                  date: refreshed.confirmed_date,
-                  event_date: refreshed.confirmed_date,
-                  time: refreshed.event_time ?? undefined,
-                  event_time: refreshed.event_time,
-                  guests: refreshed.headcount,
-                  headcount: refreshed.headcount,
-                  total_price: refreshed.total_price,
-                  package_total: refreshed.package_total,
-                  mobilization_fee: refreshed.mobilization_fee,
-                  status: refreshed.status,
-                  payment_plan: refreshed.payment_plan,
-                  downpayment_amount: refreshed.downpayment_amount,
-                  downpayment_status: refreshed.downpayment_status,
-                  remaining_balance: refreshed.remaining_balance,
-                  payment_status: refreshed.payment_status ?? refreshed.final_payment_status,
-                  final_payment_status: refreshed.final_payment_status,
-                  payment_history: refreshed.payment_history ?? [],
-                  package_name: refreshed.package?.name ?? null,
-                  package_snapshot: refreshed.package_snapshot,
-                  special_requests: refreshed.inquiry?.message ?? null,
-                  event_type: refreshed.inquiry?.event_type ?? null,
-                  event_type_other: refreshed.inquiry?.event_type_other ?? null,
-                  venue_type: refreshed.inquiry?.venue_type ?? null,
-                  venue_address: refreshed.inquiry?.venue_type ?? null,
-                  created_at: refreshed.created_at,
-                  package_items: refreshed.package_snapshot,
-                  net_paid: refreshed.total_price - (refreshed.remaining_balance ?? 0)
-                });
+                setPaymentReservationData(toCateringReceiptData(refreshed));
               }
             },
-            "Catering booking approved successfully.",
+            "Booking reviewed. Staff will contact the customer to arrange cash payment.",
             "Unable to approve this catering booking. Please try again."
           );
         },
@@ -702,6 +712,74 @@ export default function DineInReservations() {
           );
         },
         variant: "outline" as const
+      }
+    ] : []),
+    ...(Number(paymentReservationData.remaining_balance ?? 0) > 0 &&
+      ["pending", "pending_approval", "confirmed", "approved", "in_progress", "preparing", "pending_final_payment"].includes(normalizeStatus(paymentReservationData.status)) ? [
+      {
+        label: "Record payment",
+        onClick: () => {
+          setManualPaymentPrefill(undefined);
+          setManualPaymentOpen(true);
+        },
+        variant: "outline" as const,
+        disabled: paymentReservationData.required_payment_amount == null ||
+          (["pending", "pending_approval"].includes(normalizeStatus(paymentReservationData.status)) &&
+            paymentReservationData.inquiry_status !== "contacted")
+      }
+    ] : []),
+    ...(["pending", "pending_approval"].includes(normalizeStatus(paymentReservationData.status)) ? [
+      {
+        label: "Confirm booking — automatic after required plan payment",
+        onClick: () => undefined,
+        variant: "outline" as const,
+        disabled: true
+      },
+      {
+        label: "Start event — confirm booking first",
+        onClick: () => undefined,
+        variant: "outline" as const,
+        disabled: true
+      },
+      {
+        label: "End event — start the event first",
+        onClick: () => undefined,
+        variant: "danger" as const,
+        disabled: true
+      }
+    ] : []),
+    ...(["pending", "pending_approval"].includes(normalizeStatus(paymentReservationData.status)) ? [
+      {
+        label: "Confirm booking — automatic after required plan payment",
+        onClick: () => undefined,
+        variant: "outline" as const,
+        disabled: true
+      },
+      {
+        label: "Start event — confirm booking first",
+        onClick: () => undefined,
+        variant: "outline" as const,
+        disabled: true
+      },
+      {
+        label: "End event — start the event first",
+        onClick: () => undefined,
+        variant: "danger" as const,
+        disabled: true
+      }
+    ] : []),
+    ...(Number(paymentReservationData.remaining_balance ?? 0) > 0 &&
+      ["pending", "pending_approval", "confirmed", "approved", "in_progress", "preparing", "pending_final_payment"].includes(normalizeStatus(paymentReservationData.status)) ? [
+      {
+        label: "Record payment",
+        onClick: () => {
+          setManualPaymentPrefill(undefined);
+          setManualPaymentOpen(true);
+        },
+        variant: "outline" as const,
+        disabled: paymentReservationData.required_payment_amount == null ||
+          (["pending", "pending_approval"].includes(normalizeStatus(paymentReservationData.status)) &&
+            paymentReservationData.inquiry_status !== "contacted")
       }
     ] : []),
     ...(["confirmed", "approved"].includes(normalizeStatus(paymentReservationData.status)) ? [
@@ -734,17 +812,11 @@ export default function DineInReservations() {
     ] : []),
     ...(["in_progress", "preparing", "pending_final_payment"].includes(normalizeStatus(paymentReservationData.status)) ? [
       {
-        label: "Complete event",
+        label: "End event",
         onClick: () => {
-          const reason = window.prompt("Enter a completion note (optional)");
-          void runCateringAction(
-            "complete",
-            async () => api.put(`/api/staff/catering/reservations/${paymentReservationData.id}/complete`, reason && reason.trim() ? { reason: reason.trim() } : undefined),
-            "Catering event marked as completed.",
-            "Unable to complete the catering event. Please try again."
-          );
+          setEndEventConfirmationOpen(true);
         },
-        variant: "danger" as const
+        variant: "danger" as const,
       }
     ] : []),
     ...(["pending", "pending_approval", "confirmed", "approved", "in_progress", "preparing", "pending_final_payment"].includes(normalizeStatus(paymentReservationData.status)) ? [
@@ -1096,53 +1168,56 @@ export default function DineInReservations() {
         onClose={() => {
           setPaymentReservation(null);
           setPaymentReservationData(null);
-        }}
-        onPaymentRecorded={async () => {
-          await reservationsQuery.refetch();
-          if (!paymentReservation) return;
-          const response = await api.get<{ reservations: CateringPaymentRecord[] }>("/api/staff/catering/reservations");
-          const next = response.data.reservations.find((item) => item.id === paymentReservation.id);
-          if (!next) return;
-          setPaymentReservationData({
-            id: next.id,
-            type: "catering",
-            reference: next.reservation_id,
-            reservation_id: next.reservation_id,
-            booking_id: next.reservation_id,
-            customer_name: next.customer_name,
-            phone: next.customer_phone,
-            email: next.customer_email,
-            date: next.confirmed_date,
-            event_date: next.confirmed_date,
-            time: next.event_time ?? undefined,
-            event_time: next.event_time,
-            guests: next.headcount,
-            headcount: next.headcount,
-            total_price: next.total_price,
-            package_total: next.package_total,
-            mobilization_fee: next.mobilization_fee,
-            status: next.status,
-            payment_plan: next.payment_plan,
-            downpayment_amount: next.downpayment_amount,
-            downpayment_status: next.downpayment_status,
-            remaining_balance: next.remaining_balance,
-            payment_status: next.payment_status ?? next.final_payment_status,
-            final_payment_status: next.final_payment_status,
-            payment_history: next.payment_history ?? [],
-            package_name: next.package?.name ?? null,
-            package_snapshot: next.package_snapshot,
-            special_requests: next.inquiry?.message ?? null,
-            event_type: next.inquiry?.event_type ?? null,
-            event_type_other: next.inquiry?.event_type_other ?? null,
-            venue_type: next.inquiry?.venue_type ?? null,
-            venue_address: next.inquiry?.venue_type ?? null,
-            created_at: next.created_at,
-            package_items: next.package_snapshot,
-            activity: [],
-            net_paid: next.total_price - (next.remaining_balance ?? 0)
-          });
+          setManualPaymentOpen(false);
+          setEndEventConfirmationOpen(false);
         }}
       />
+      <CateringManualPaymentDialog
+        open={manualPaymentOpen}
+        reservation={paymentReservationData}
+        prefillAmount={manualPaymentPrefill}
+        onClose={() => {
+          setManualPaymentOpen(false);
+          setManualPaymentPrefill(undefined);
+        }}
+        onPaymentRecorded={refreshCateringPaymentDetails}
+      />
+      <Dialog
+        open={endEventConfirmationOpen && Boolean(paymentReservationData)}
+        title="End catering event"
+        onClose={() => setEndEventConfirmationOpen(false)}
+      >
+        {paymentReservationData && (
+          <div className="grid gap-4 text-sm text-slate-700">
+            {Number(paymentReservationData.remaining_balance ?? 0) > 0 ? (
+              <p className="rounded-md border border-amber-200 bg-amber-50 p-3 text-amber-900">
+                A balance of {formatMoney(Number(paymentReservationData.remaining_balance ?? 0))} must be paid before this event can end.
+              </p>
+            ) : (
+              <p className="rounded-md bg-slate-50 p-3">The balance is paid. Confirm that the event has ended.</p>
+            )}
+            <div className="flex flex-wrap justify-end gap-2">
+              <Button variant="outline" onClick={() => setEndEventConfirmationOpen(false)}>Cancel</Button>
+              {Number(paymentReservationData.remaining_balance ?? 0) > 0 ? (
+                <Button
+                  variant="outline"
+                  onClick={() => {
+                    setEndEventConfirmationOpen(false);
+                    setManualPaymentPrefill(Number(paymentReservationData.remaining_balance ?? 0));
+                    setManualPaymentOpen(true);
+                  }}
+                >
+                  Record remaining balance
+                </Button>
+              ) : (
+                <Button variant="danger" onClick={() => void confirmCateringEndEvent()} disabled={cateringActionLoading}>
+                  {cateringActionLoading ? "Ending event..." : "Confirm end event"}
+                </Button>
+              )}
+            </div>
+          </div>
+        )}
+      </Dialog>
     </main>
   );
 }

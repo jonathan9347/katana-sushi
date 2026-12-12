@@ -14,14 +14,10 @@ import { z } from "zod";
 import { NotificationService } from "./services/notification.service";
 import { emailService } from "./services/email.service";
 import { generateTransactionNumber } from "./utils/transactionNumber";
-import { jsonBodyParser } from "./lib/jsonBody";
 import { matchesTakeoutTransaction } from "./lib/takeoutIdempotency";
 import { kitchenStationSchema } from "./lib/productKitchenStation";
 import { getPickupCompletionTransactionNumber } from "./lib/pickupCompletion";
 import { createTtlCache } from "./lib/ttlCache";
-import paymentRoutes from "./routes/payment.routes";
-import { PaymentGatewayFactory } from "./services/payment/paymentGateway.factory";
-import { registerPaymentHooks, PayableBookingCheck, PaymentPurpose } from "./services/payment/paymentHooks";
 import diningPosRoutes from "./routes/diningPos.routes";
 import { seedDemoData } from "./services/demoSeed.service";
 import { assertDevelopmentDatabase } from "./lib/seedSafety";
@@ -42,7 +38,6 @@ import {
 import {
   getCateringPackagePrice as calculateCateringPackagePrice,
   getCateringInventoryRequirements,
-  getCateringInitialPayment,
   getCateringQuantityRules,
   getCateringSelectionError,
   normalizeCateringStationType,
@@ -69,8 +64,6 @@ import {
   validateInventoryQuantity
 } from "./services/inventory.service";
 import { getInventoryMovementFilters } from "./services/inventoryMovementCategories.service";
-import { paymentIntentStore } from "./services/payment/paymentIntentStore";
-import { PaymentService } from "./services/payment.service";
 import { prisma } from "./lib/prisma";
 import { createPasswordResetAuditLog, formatPasswordResetAuditMessage } from "./lib/userPasswordResetAudit";
 import { jwtExpirationSeconds } from "./lib/jwtExpiration";
@@ -147,7 +140,6 @@ app.set("json replacer", (_key: string, value: unknown) => {
   return numericValue;
 });
 const notificationService = new NotificationService();
-const paymentService = new PaymentService();
 
 const defaultStaffUsers = [
   { email: "admin@katana.com", password: "Admin123!", name: "System Administrator", role: "admin" },
@@ -269,43 +261,6 @@ export async function ensureOperationalSchema() {
   `;
   await prisma.$executeRaw`CREATE INDEX IF NOT EXISTS "reservation_activity_reservation_id_created_at_idx" ON "reservation_activity"("reservation_id", "created_at")`;
   await prisma.$executeRaw`CREATE INDEX IF NOT EXISTS "reservation_activity_catering_reservation_id_created_at_idx" ON "reservation_activity"("catering_reservation_id", "created_at")`;
-
-  await prisma.$executeRaw`
-    CREATE TABLE IF NOT EXISTS "payment_transaction_claims" (
-      "transaction_id" TEXT NOT NULL,
-      "reservation_id" TEXT,
-      "catering_reservation_id" TEXT,
-      "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-      CONSTRAINT "payment_transaction_claims_pkey" PRIMARY KEY ("transaction_id")
-    )
-  `;
-
-  await prisma.$executeRaw`
-    CREATE TABLE IF NOT EXISTS "payment_intents" (
-      "reference_id" TEXT NOT NULL,
-      "booking_id" TEXT NOT NULL,
-      "purpose" TEXT NOT NULL DEFAULT 'downpayment',
-      "idempotency_key" TEXT,
-      "gateway_reference" TEXT,
-      "amount" DOUBLE PRECISION NOT NULL,
-      "payment_method" TEXT NOT NULL,
-      "reservation_type" TEXT NOT NULL,
-      "status" TEXT NOT NULL DEFAULT 'pending',
-      "transaction_id" TEXT,
-      "paid_at" TIMESTAMP(3),
-      "expires_at" TIMESTAMP(3),
-      "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-      "updated_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-      CONSTRAINT "payment_intents_pkey" PRIMARY KEY ("reference_id")
-    )
-  `;
-  await prisma.$executeRaw`ALTER TABLE "payment_intents" ADD COLUMN IF NOT EXISTS "purpose" TEXT NOT NULL DEFAULT 'downpayment'`;
-  await prisma.$executeRaw`ALTER TABLE "payment_intents" ADD COLUMN IF NOT EXISTS "idempotency_key" TEXT`;
-  await prisma.$executeRaw`ALTER TABLE "payment_intents" ADD COLUMN IF NOT EXISTS "gateway_reference" TEXT`;
-  await prisma.$executeRaw`CREATE UNIQUE INDEX IF NOT EXISTS "payment_intents_transaction_id_key" ON "payment_intents"("transaction_id") WHERE "transaction_id" IS NOT NULL`;
-  await prisma.$executeRaw`CREATE UNIQUE INDEX IF NOT EXISTS "payment_intents_idempotency_key_key" ON "payment_intents"("idempotency_key") WHERE "idempotency_key" IS NOT NULL`;
-  await prisma.$executeRaw`CREATE INDEX IF NOT EXISTS "payment_intents_booking_id_idx" ON "payment_intents"("booking_id")`;
-  await prisma.$executeRaw`CREATE INDEX IF NOT EXISTS "payment_intents_status_created_at_idx" ON "payment_intents"("status", "created_at")`;
 
   await prisma.$executeRaw`
     CREATE TABLE IF NOT EXISTS "inventory_movements" (
@@ -769,7 +724,7 @@ app.use(
 );
 app.use(morgan("dev"));
 app.use(cookieParser());
-app.use(jsonBodyParser());
+app.use(express.json());
 app.use((req, res, next) => {
   const method = req.method.toUpperCase();
   const isWrite = ["POST", "PUT", "PATCH", "DELETE"].includes(method);
@@ -832,6 +787,12 @@ app.post("/api/reservations/:bookingId/pay-remaining", (_req, res) => {
   });
 });
 
+app.use("/api/payments", (_req, res) => {
+  return res.status(410).json({
+    message: "Online payments are no longer available. Payments are accepted in cash only."
+  });
+});
+
 app.use("/api", (req, res, next) => {
   const database = getDatabaseStatus();
 
@@ -841,7 +802,6 @@ app.use("/api", (req, res, next) => {
 
   return next();
 });
-app.use("/api", paymentRoutes);
 app.use(diningPosRoutes);
 
 app.get("/", (_req, res) => {
@@ -898,7 +858,7 @@ const reservationDineInBodySchema = z.object({
     .optional(),
   unlimited_package_id: z.string().optional().nullable(),
   payment_plan: z.enum(["full_payment", "pay_at_venue"]).default("pay_at_venue"),
-  payment_method: z.enum(["cash", "gcash", "bank_transfer"]).optional().nullable(),
+  payment_method: z.literal("cash").optional().nullable(),
   payment_transaction_id: z.string().optional(),
   booking_id: z.string().optional()
 }).superRefine((data, ctx) => {
@@ -922,7 +882,7 @@ const reservationDineInBodySchema = z.object({
     ctx.addIssue({
       path: ["payment_method"],
       code: z.ZodIssueCode.custom,
-      message: "Payment method is required for full online payment."
+      message: "Payment method is required for full payment."
     });
   }
 
@@ -960,18 +920,9 @@ const cateringReservationBodySchema = z.object({
   package_quantities: z.record(z.string(), z.coerce.number().positive()).optional(),
   sashimi_quantity_kg: z.number().int().positive().optional(),
   payment_plan: z.enum(["downpayment", "full_payment"]),
-  payment_method: z.enum(["cash", "gcash", "bank_transfer", "paymongo"]),
-  payment_transaction_id: z.string().trim().min(1).optional(),
   reservation_id: z.string().optional(),
   special_requests: z.string().optional()
 }).superRefine((data, ctx) => {
-  if (data.payment_method !== "paymongo" && !data.payment_transaction_id) {
-    ctx.addIssue({
-      path: ["payment_transaction_id"],
-      code: z.ZodIssueCode.custom,
-      message: "A verified payment is required before submitting this booking."
-    });
-  }
   if (data.event_type === "Others" && !data.event_type_other) {
     ctx.addIssue({
       path: ["event_type_other"],
@@ -986,30 +937,24 @@ const cateringReservationBodySchema = z.object({
       message: "Event type must be plain text."
     });
   }
-  if (!data.payment_method) {
-    ctx.addIssue({
-      path: ["payment_method"],
-      code: z.ZodIssueCode.custom,
-      message: "Choose a payment method for your payment."
-    });
-  }
 });
 
 const reservationPaymentBodySchema = z.object({
   amount: z.coerce.number().positive(),
-  payment_method: z.enum(["cash", "gcash", "bank_transfer"]),
+  payment_method: z.literal("cash"),
   reference_number: z.string().optional().nullable(),
   cash_received: z.coerce.number().positive().optional().nullable(),
   received_by: z.string().optional(),
   override_reason: z.string().optional()
-}).superRefine((data, ctx) => {
-  if (data.payment_method !== "cash" && !data.reference_number?.trim()) {
-    ctx.addIssue({
-      path: ["reference_number"],
-      code: z.ZodIssueCode.custom,
-      message: "Reference number is required for GCash and BPI payments."
-    });
-  }
+});
+
+const cateringManualPaymentBodySchema = z.object({
+  amount: z.coerce.number().finite().positive().refine(
+    (value) => Number(value.toFixed(2)) === value,
+    "Payment amount must have no more than two decimal places."
+  ),
+  idempotency_key: z.string().trim().min(16).max(128),
+  note: z.string().trim().max(500).optional().nullable()
 });
 
 type ReservationPaymentHistoryItem = {
@@ -1017,6 +962,8 @@ type ReservationPaymentHistoryItem = {
   payment_stage: string;
   method: string;
   amount: number;
+  recorded_by_id?: string | null;
+  note?: string | null;
   reference_number?: string | null;
   cash_received?: number | null;
   change_due?: number | null;
@@ -1056,6 +1003,8 @@ function buildPaymentHistory(reservation: any): ReservationPaymentHistoryItem[] 
       payment_stage: payment.payment_stage,
       method: payment.method,
       amount: Number(payment.amount),
+      recorded_by_id: payment.recorded_by_id,
+      note: payment.note,
       reference_number: payment.reference_number,
       cash_received: payment.cash_received,
       change_due: payment.change_due,
@@ -1125,41 +1074,39 @@ function paymentSummaryFields(reservation: any) {
   };
 }
 
-async function getVerifiedDownpayment(
-  transactionId: string | undefined,
-  bookingId: string,
-  reservationType: "dine_in" | "catering",
-  paymentMethod: string | null | undefined,
-  expectedAmount: number,
-  expectedPurpose: "downpayment" | "full_payment" = "downpayment"
-) {
-  if (!transactionId?.trim()) {
-    throw new InventoryError("A verified payment is required before submitting this booking.", "PAYMENT_REQUIRED", 400);
+function getCateringPlanPercent(reservation: { payment_plan: string; downpayment_percent: number }): 50 | 100 | null {
+  if (reservation.payment_plan === "full_payment" || Number(reservation.downpayment_percent) === 100) {
+    return 100;
   }
+  if (reservation.payment_plan === "downpayment" || Number(reservation.downpayment_percent) === 50) {
+    return 50;
+  }
+  return null;
+}
 
-  const intent = await paymentIntentStore.findVerifiedTransaction(transactionId);
-  if (
-    !intent ||
-    intent.status !== "succeeded" ||
-    !intent.transactionId ||
-    intent.bookingId !== bookingId ||
-    intent.reservationType !== reservationType ||
-    intent.purpose !== expectedPurpose
-  ) {
-    throw new InventoryError("The payment could not be verified for this booking. Please complete payment again.", "PAYMENT_NOT_VERIFIED", 400);
-  }
-  if (!paymentMethod || intent.paymentMethod !== paymentMethod) {
-    throw new InventoryError("The verified payment method does not match this booking.", "PAYMENT_METHOD_MISMATCH", 400);
-  }
-  if (Math.abs(intent.amount - expectedAmount) > 0.01) {
-    throw new InventoryError(
-      `The required payment is PHP ${expectedAmount.toFixed(2)}. Please restart payment with the correct amount.`,
-      "PAYMENT_AMOUNT_MISMATCH",
-      400
-    );
-  }
+function getCateringRequiredAmount(reservation: {
+  payment_plan: string;
+  downpayment_percent: number;
+  total_price: number;
+}): number | null {
+  const planPercent = getCateringPlanPercent(reservation);
+  return planPercent === null
+    ? null
+    : roundMoney(Number(reservation.total_price) * planPercent / 100);
+}
 
-  return { ...intent, transactionId: intent.transactionId };
+function getCateringPaymentFields(reservation: any) {
+  const summary = paymentSummaryFields(reservation);
+  const requiredAmount = getCateringRequiredAmount(reservation);
+  const amountDueToConfirm = requiredAmount === null
+    ? null
+    : roundMoney(Math.max(requiredAmount - summary.net_paid, 0));
+  return {
+    ...summary,
+    payment_plan_percent: getCateringPlanPercent(reservation),
+    required_payment_amount: requiredAmount,
+    amount_due_to_confirm: amountDueToConfirm
+  };
 }
 
 function getCateringPackageItems(items: Prisma.JsonValue | null | undefined): Prisma.JsonObject {
@@ -1880,40 +1827,6 @@ async function addReservationActivity(
   });
 }
 
-async function recordVerifiedDownpayment(
-  tx: Prisma.TransactionClient,
-  input: {
-    transactionId: string;
-    reservationId?: string;
-    cateringReservationId?: string;
-    amount: number;
-    method: string;
-    paidAt: Date;
-    paymentStage?: "downpayment" | "full_payment" | "remaining_balance";
-  }
-) {
-  await tx.paymentTransactionClaim.create({
-    data: {
-      transaction_id: input.transactionId,
-      reservation_id: input.reservationId ?? null,
-      catering_reservation_id: input.cateringReservationId ?? null
-    }
-  });
-
-  await tx.reservationPayment.create({
-    data: {
-      reservation_id: input.reservationId ?? null,
-      catering_reservation_id: input.cateringReservationId ?? null,
-      payment_stage: input.paymentStage ?? "downpayment",
-      method: input.method,
-      amount: input.amount,
-      reference_number: input.transactionId,
-      source: "online",
-      received_at: input.paidAt
-    }
-  });
-}
-
 async function recordDineInReservationPayment(
   reservationId: string,
   body: z.infer<typeof reservationPaymentBodySchema>,
@@ -2003,175 +1916,202 @@ async function recordDineInReservationPayment(
 
 async function recordCateringReservationPayment(
   reservationId: string,
-  body: z.infer<typeof reservationPaymentBodySchema>,
-  userId?: string
+  body: z.infer<typeof cateringManualPaymentBodySchema>,
+  userId: string,
+  userEmail: string
 ) {
   return prisma.$transaction(async (tx) => {
     await lockCateringReservationForUpdate(tx, reservationId);
-    const reservation = await tx.cateringReservation.findUnique({ where: { id: reservationId } });
+    const reservation = await tx.cateringReservation.findUnique({
+      where: { id: reservationId },
+      include: { payments: { orderBy: { received_at: "asc" } } }
+    });
 
     if (!reservation) {
-      throw Object.assign(new Error("Reservation not found"), { statusCode: 404 });
-    }
-    if (["cancelled", "canceled", "rejected", "declined", "expired", "no_show", "no-show"].includes((reservation.status ?? "").toLowerCase())) {
-      throw new InventoryError("A closed booking cannot receive balance payments.", "BOOKING_CLOSED", 409);
+      throw new InventoryError("Catering booking not found.", "BOOKING_NOT_FOUND", 404);
     }
 
-    const remainingBalance = Number(reservation.remaining_balance);
+    const note = body.note?.trim() || null;
+    const amount = roundMoney(body.amount);
+    const priorPayment = await tx.reservationPayment.findUnique({
+      where: { idempotency_key: body.idempotency_key }
+    });
+    if (priorPayment) {
+      if (
+        priorPayment.catering_reservation_id !== reservation.id ||
+        roundMoney(Number(priorPayment.amount)) !== amount ||
+        priorPayment.recorded_by_id !== userId ||
+        (priorPayment.note ?? null) !== note
+      ) {
+        throw new InventoryError(
+          "This idempotency key was already used for a different payment request.",
+          "IDEMPOTENCY_KEY_REUSED",
+          409
+        );
+      }
+      return reservation;
+    }
 
-    if (remainingBalance <= 0) {
-      throw Object.assign(new Error("No remaining balance due."), { statusCode: 400 });
-    }
-    const bookingDate = reservation.event_date ?? reservation.confirmed_date;
-    if (!bookingDate || manilaDateKey(bookingDate) <= manilaDateKey(new Date())) {
-      throw new InventoryError("Catering balances must be paid before the event date.", "BALANCE_PAYMENT_DATE_RESTRICTED", 400);
-    }
-    if (!["confirmed", "approved", "in_progress", "preparing", "pending_final_payment"].includes(reservation.status ?? "")) {
-      throw new InventoryError("Balance payments are available only for approved bookings.", "BOOKING_NOT_APPROVED", 409);
+    if (isTerminalReservationStatus(reservation.status)) {
+      throw new InventoryError("A closed catering booking cannot receive payments.", "BOOKING_CLOSED", 409);
     }
 
-    const appliedAmount = roundMoney(Math.min(body.amount, remainingBalance));
-    const nextRemaining = roundMoney(Math.max(remainingBalance - appliedAmount, 0));
-    const isFullyPaid = nextRemaining <= 0;
-    const cashReceived = body.payment_method === "cash" ? Number(body.cash_received ?? body.amount) : null;
-    const changeDue = body.payment_method === "cash" ? roundMoney(Math.max((cashReceived ?? 0) - appliedAmount, 0)) : null;
+    const total = roundMoney(Number(reservation.total_price));
+    if (total <= 0) {
+      throw new InventoryError("The catering booking has no payable total.", "BOOKING_TOTAL_INVALID", 409);
+    }
+    const paymentSummary = paymentSummaryFields(reservation);
+    const remainingBalance = paymentSummary.remaining_balance;
+    if (body.amount > remainingBalance) {
+      throw new InventoryError(
+        `Payment exceeds the remaining balance of PHP ${remainingBalance.toFixed(2)}.`,
+        "PAYMENT_EXCEEDS_BALANCE",
+        400
+      );
+    }
+    if (amount <= 0) {
+      throw new InventoryError("Payment amount must be greater than zero.", "PAYMENT_AMOUNT_INVALID", 400);
+    }
+
+    const planPercent = getCateringPlanPercent(reservation);
+    const requiredAmount = getCateringRequiredAmount(reservation);
+    if (planPercent === null || requiredAmount === null) {
+      throw new InventoryError(
+        "This legacy booking has no recognized 50% or 100% payment plan and needs staff review.",
+        "CATERING_PAYMENT_PLAN_UNRECOGNIZED",
+        409
+      );
+    }
+    const nextPaid = roundMoney(paymentSummary.net_paid + amount);
+    const nextRemaining = roundMoney(Math.max(total - nextPaid, 0));
+    const initialStatuses = ["pending", "pending_approval"];
+    const activeStatuses = ["in_progress", "preparing", "pending_final_payment"];
+    const isPendingReview = initialStatuses.includes(reservation.status ?? "");
+    const isActiveEvent = activeStatuses.includes(reservation.status ?? "");
+    const isInitialPayment = isPendingReview ||
+      (!isActiveEvent && paymentSummary.net_paid < requiredAmount);
+
+    if (isPendingReview && reservation.status !== "approved") {
+      const review = await tx.reservationActivity.findFirst({
+        where: {
+          catering_reservation_id: reservation.id,
+          event_type: "catering.reviewed"
+        },
+        select: { id: true }
+      });
+      if (!review) {
+        throw new InventoryError(
+          "Review and contact the customer before recording a payment.",
+          "BOOKING_NOT_REVIEWED",
+          409
+        );
+      }
+    }
+
+    const thresholdReached = nextPaid >= requiredAmount;
+    const wasThresholdReached = paymentSummary.net_paid >= requiredAmount;
+    const nextStatus = !isActiveEvent && thresholdReached ? "confirmed" : reservation.status;
+    const paymentStage = !isInitialPayment
+      ? "remaining_balance"
+      : nextPaid >= total ? "full_payment" : "downpayment";
+    const paidAt = new Date();
 
     await tx.reservationPayment.create({
       data: {
         catering_reservation_id: reservation.id,
-        payment_stage: "remaining_balance",
-        method: body.payment_method,
-        amount: appliedAmount,
-        reference_number: body.payment_method === "cash" ? null : body.reference_number?.trim() ?? null,
-        cash_received: cashReceived,
-        change_due: changeDue,
-        source: userId ? "staff" : "online",
-        recorded_by_id: userId
+        payment_stage: paymentStage,
+        method: "cash",
+        amount,
+        cash_received: amount,
+        change_due: 0,
+        source: "staff",
+        recorded_by_id: userId,
+        note,
+        idempotency_key: body.idempotency_key,
+        received_at: paidAt
       }
     });
     await addReservationActivity(tx, {
       cateringReservationId: reservation.id,
-      eventType: "balance_payment_recorded",
+      eventType: paymentStage === "remaining_balance" ? "catering.balance_recorded" : "catering.payment_recorded",
       fromStatus: reservation.status,
-      toStatus: reservation.status,
-      actorType: userId ? "staff" : "customer",
+      toStatus: nextStatus,
+      actorType: "staff",
       actorId: userId,
-      actorName: body.received_by,
-      details: { amount: appliedAmount, payment_method: body.payment_method }
+      actorName: userEmail,
+      reason: note,
+      details: {
+        amount,
+        payment_stage: paymentStage,
+        idempotency_key: body.idempotency_key,
+        net_paid: nextPaid,
+        remaining_balance: nextRemaining,
+        required_payment_amount: requiredAmount
+      }
     });
 
-    return tx.cateringReservation.update({
+    const updated = await tx.cateringReservation.update({
       where: { id: reservationId },
       data: {
+        downpayment_amount: isInitialPayment ? nextPaid : reservation.downpayment_amount,
+        downpayment_status: isInitialPayment
+          ? thresholdReached ? "paid" : "pending"
+          : reservation.downpayment_status,
+        downpayment_method: isInitialPayment ? "cash" : reservation.downpayment_method,
+        downpayment_date: isInitialPayment ? reservation.downpayment_date ?? paidAt : reservation.downpayment_date,
+        deposit_paid: isInitialPayment ? nextPaid : reservation.deposit_paid,
         remaining_balance: nextRemaining,
-        final_payment_status: isFullyPaid ? "paid" : "pending",
-        final_payment_method: isFullyPaid ? body.payment_method : reservation.final_payment_method,
-        final_payment_date: isFullyPaid ? new Date() : reservation.final_payment_date,
-        full_payment_paid: isFullyPaid,
-        full_payment_date: isFullyPaid ? new Date() : reservation.full_payment_date,
-        remaining_paid_at_venue: isFullyPaid ? true : reservation.remaining_paid_at_venue,
-        remaining_paid_date: isFullyPaid ? new Date() : reservation.remaining_paid_date,
-        status: reservation.status === "pending_final_payment" && isFullyPaid ? "in_progress" : reservation.status
+        final_payment_status: nextRemaining === 0 ? "paid" : "pending",
+        final_payment_method: nextRemaining === 0 ? "cash" : reservation.final_payment_method,
+        final_payment_date: nextRemaining === 0 ? paidAt : reservation.final_payment_date,
+        full_payment_paid: nextRemaining === 0,
+        full_payment_date: nextRemaining === 0 ? paidAt : reservation.full_payment_date,
+        remaining_paid_at_venue: nextRemaining === 0,
+        remaining_paid_date: nextRemaining === 0 ? paidAt : reservation.remaining_paid_date,
+        status: nextStatus
       },
       include: { payments: { orderBy: { received_at: "asc" } } }
     });
-  }, { maxWait: 10_000, timeout: 30_000 });
-}
 
-async function recordVerifiedCateringBalancePayment(
-  reservationReference: string,
-  transactionId: string,
-  paymentMethod: string
-) {
-  const intent = await paymentIntentStore.findVerifiedTransaction(transactionId);
-  if (
-    !intent ||
-    intent.status !== "succeeded" ||
-    intent.bookingId !== reservationReference ||
-    intent.reservationType !== "catering" ||
-    intent.purpose !== "balance" ||
-    intent.paymentMethod !== paymentMethod
-  ) {
-    throw new InventoryError("The payment could not be verified for this catering balance.", "PAYMENT_NOT_VERIFIED", 400);
-  }
-
-  const reservation = await prisma.cateringReservation.findUnique({
-    where: { reservation_id: reservationReference }
-  });
-  if (!reservation) {
-    throw new InventoryError("Catering booking not found.", "BOOKING_NOT_FOUND", 404);
-  }
-
-  return prisma.$transaction(async (tx) => {
-    await lockCateringReservationForUpdate(tx, reservation.id);
-    const current = await tx.cateringReservation.findUnique({ where: { id: reservation.id } });
-    if (!current) {
-      throw new InventoryError("Catering booking not found.", "BOOKING_NOT_FOUND", 404);
-    }
-    const claim = await tx.paymentTransactionClaim.findUnique({ where: { transaction_id: transactionId } });
-    if (claim) {
-      const claimedPayment = await tx.reservationPayment.findFirst({
-        where: {
-          catering_reservation_id: current.id,
-          reference_number: transactionId
-        },
-        select: { payment_stage: true }
-      });
-      if (claim.catering_reservation_id !== current.id || claimedPayment?.payment_stage !== "remaining_balance") {
-        throw new InventoryError("This payment was already used for another booking.", "PAYMENT_ALREADY_CLAIMED", 409);
+    if (thresholdReached && !isActiveEvent && (!reservation.ingredients_locked || !wasThresholdReached)) {
+      if (!reservation.ingredients_locked) {
+        const packageIds = getCateringReservationPackageIds(reservation.package_ids, reservation.package_id);
+        if (packageIds.length === 0) {
+          throw new InventoryError("This booking has no selected catering packages.", "CATERING_PACKAGE_MISSING", 409);
+        }
+        await createCateringIngredientLocks(
+          tx,
+          reservation.id,
+          packageIds,
+          getCateringReservationPackageQuantities(reservation.package_snapshot),
+          userId
+        );
       }
-      return tx.cateringReservation.findUnique({
-        where: { id: current.id },
+      if (reservation.inquiry_id) {
+        await tx.cateringInquiry.update({
+          where: { id: reservation.inquiry_id },
+          data: { status: "confirmed" }
+        });
+      }
+      await addReservationActivity(tx, {
+        cateringReservationId: reservation.id,
+        eventType: "catering.confirmed",
+        fromStatus: reservation.status,
+        toStatus: nextStatus,
+        actorType: "staff",
+        actorId: userId,
+        actorName: userEmail,
+        details: { net_paid: nextPaid, required_payment_amount: requiredAmount }
+      });
+    }
+
+    if (thresholdReached && !isActiveEvent) {
+      return tx.cateringReservation.findUniqueOrThrow({
+        where: { id: reservation.id },
         include: { payments: { orderBy: { received_at: "asc" } } }
       });
     }
 
-    const eventDate = current.event_date ?? current.confirmed_date;
-    if (!eventDate || manilaDateKey(eventDate) <= manilaDateKey(new Date())) {
-      throw new InventoryError("Catering balances must be paid before the event date.", "BALANCE_PAYMENT_DATE_RESTRICTED", 400);
-    }
-    if (!["confirmed", "approved"].includes(current.status ?? "")) {
-      throw new InventoryError("The catering request must be approved before paying its balance.", "BOOKING_NOT_APPROVED", 409);
-    }
-    const remainingBalance = roundMoney(Number(current.remaining_balance));
-    if (remainingBalance <= 0) {
-      throw new InventoryError("No remaining balance is due.", "NO_REMAINING_BALANCE", 400);
-    }
-    if (Math.abs(intent.amount - remainingBalance) > 0.01) {
-      throw new InventoryError("The balance changed. Refresh the booking and try payment again.", "PAYMENT_AMOUNT_MISMATCH", 409);
-    }
-
-    const paidAt = intent.paidAt ?? new Date();
-    await recordVerifiedDownpayment(tx, {
-      transactionId,
-      cateringReservationId: current.id,
-      amount: remainingBalance,
-      method: paymentMethod,
-      paidAt,
-      paymentStage: "remaining_balance"
-    });
-    const updated = await tx.cateringReservation.update({
-      where: { id: current.id },
-      data: {
-        remaining_balance: 0,
-        final_payment_status: "paid",
-        final_payment_method: paymentMethod,
-        final_payment_date: paidAt,
-        full_payment_paid: true,
-        full_payment_date: paidAt,
-        remaining_paid_at_venue: false,
-        remaining_paid_date: paidAt
-      },
-      include: { payments: { orderBy: { received_at: "asc" } } }
-    });
-    await addReservationActivity(tx, {
-      cateringReservationId: current.id,
-      eventType: "balance_payment_recorded",
-      fromStatus: current.status,
-      toStatus: updated.status,
-      actorType: "customer",
-      details: { amount: remainingBalance, payment_method: paymentMethod }
-    });
     return updated;
   }, { maxWait: 10_000, timeout: 30_000 });
 }
@@ -2561,7 +2501,7 @@ app.get("/api/reservations/rules", (_req, res) => {
   return res.json({
     settings: {
       ...RESERVATION_SETTINGS,
-      PAYMENT_GATEWAY: process.env.PAYMENT_GATEWAY ?? "fake"
+      PAYMENT_GATEWAY: "cash"
     },
     server_now: new Date().toISOString()
   });
@@ -3363,37 +3303,13 @@ app.post("/api/catering/reservations", async (req, res, next) => {
     });
     const tax = 0;
     const total_price = Number(subtotal.toFixed(2));
-    const isFullPayment = body.payment_plan === "full_payment";
-    const expectedInitialPayment = getCateringInitialPayment(
-      total_price,
-      isFullPayment ? "full_payment" : "downpayment"
-    );
-
-    const awaitsHostedPayment = body.payment_method === "paymongo" && !body.payment_transaction_id;
-    if (body.payment_method === "paymongo" && !PaymentGatewayFactory.getGateway().isHostedCheckout) {
-      return res.status(400).json({ message: "Online payment is not enabled. Choose another payment method." });
-    }
-    if (awaitsHostedPayment && expectedInitialPayment <= 0) {
-      return res.status(400).json({ message: "This catering selection has no initial payment to collect online." });
-    }
-
     const reservation_id = body.reservation_id ?? (await generateReadableId("CAT", body.event_date, "reservation_id"));
-    // PayMongo bookings are saved first and paid on PayMongo's page; the webhook records the payment.
-    const verifiedPayment = awaitsHostedPayment
-      ? null
-      : await getVerifiedDownpayment(
-        body.payment_transaction_id,
-        reservation_id,
-        "catering",
-        body.payment_method,
-        expectedInitialPayment,
-        isFullPayment ? "full_payment" : "downpayment"
-      );
-    const paidAmount = verifiedPayment ? expectedInitialPayment : 0;
-    const remaining_balance = Number((total_price - paidAmount).toFixed(2));
+    const requiredPaymentAmount = roundMoney(total_price * (body.payment_plan === "full_payment" ? 1 : 0.5));
+    const remaining_balance = total_price;
     if (body.reservation_id) {
       const existing = await prisma.cateringReservation.findUnique({
-        where: { reservation_id: reservation_id }
+        where: { reservation_id },
+        include: { payments: { orderBy: { received_at: "asc" } } }
       });
       if (existing) {
         const existingPackageIds = Array.isArray(existing.package_ids)
@@ -3412,104 +3328,14 @@ app.post("/api/catering/reservations", async (req, res, next) => {
         if (!sameRequest) {
           return res.status(409).json({ message: "This reservation reference is already associated with a different request." });
         }
-        if (existing.downpayment_status !== "paid" && verifiedPayment) {
-          const paidExisting = await prisma.$transaction(async (tx) => {
-            await lockCateringReservationForUpdate(tx, existing.id);
-            const current = await tx.cateringReservation.findUnique({ where: { id: existing.id } });
-            if (!current) {
-              throw new InventoryError("Catering booking not found.", "BOOKING_NOT_FOUND", 404);
-            }
-            const paymentStage = isFullPayment ? "full_payment" : "downpayment";
-            const claim = await tx.paymentTransactionClaim.findUnique({
-              where: { transaction_id: verifiedPayment.transactionId }
-            });
-            if (claim) {
-              const claimedPayment = await tx.reservationPayment.findFirst({
-                where: {
-                  catering_reservation_id: current.id,
-                  reference_number: verifiedPayment.transactionId
-                },
-                select: { payment_stage: true }
-              });
-              if (
-                claim.catering_reservation_id !== current.id ||
-                claimedPayment?.payment_stage !== paymentStage
-              ) {
-                throw new InventoryError("This payment was already used for another booking.", "PAYMENT_ALREADY_CLAIMED", 409);
-              }
-              return tx.cateringReservation.findUnique({
-                where: { id: current.id },
-                include: { payments: { orderBy: { received_at: "asc" } } }
-              });
-            }
-            if (current.status !== "pending_approval") {
-              throw new InventoryError("Initial package payment is available only for a pending catering request.", "BOOKING_NOT_PENDING", 409);
-            }
-            if (current.downpayment_status === "paid") {
-              throw new InventoryError("The initial package payment has already been recorded.", "PAYMENT_ALREADY_RECORDED", 409);
-            }
-
-            const paidAt = verifiedPayment.paidAt ?? new Date();
-            const remaining = roundMoney(Math.max(Number(current.total_price) - expectedInitialPayment, 0));
-            await recordVerifiedDownpayment(tx, {
-              transactionId: verifiedPayment.transactionId,
-              cateringReservationId: current.id,
-              amount: expectedInitialPayment,
-              method: body.payment_method,
-              paidAt,
-              paymentStage
-            });
-            const updated = await tx.cateringReservation.update({
-              where: { id: current.id },
-              data: {
-                downpayment_amount: expectedInitialPayment,
-                downpayment_status: "paid",
-                downpayment_method: body.payment_method,
-                downpayment_date: paidAt,
-                downpayment_transaction_id: verifiedPayment.transactionId,
-                deposit_paid: expectedInitialPayment,
-                remaining_balance: remaining,
-                full_payment_paid: isFullPayment && remaining === 0,
-                full_payment_date: isFullPayment && remaining === 0 ? paidAt : null,
-                final_payment_status: remaining === 0 ? "paid" : "pending",
-                final_payment_method: remaining === 0 ? body.payment_method : null,
-                final_payment_date: remaining === 0 ? paidAt : null
-              },
-              include: { payments: { orderBy: { received_at: "asc" } } }
-            });
-            await addReservationActivity(tx, {
-              cateringReservationId: current.id,
-              eventType: "initial_package_payment_recorded",
-              fromStatus: current.status,
-              toStatus: updated.status,
-              actorType: "customer",
-              actorName: current.customer_name,
-              details: { amount: expectedInitialPayment, payment_method: body.payment_method }
-            });
-            return updated;
-          });
-          return res.status(200).json({
-            success: true,
-            reservation_id: paidExisting?.reservation_id ?? existing.reservation_id,
-            paid_amount: Number(paidExisting?.downpayment_amount ?? 0),
-            remaining_balance: Number(paidExisting?.remaining_balance ?? 0),
-            package_total: Number(paidExisting?.package_total || paidExisting?.total_price || total_price),
-            initial_payment_due: 0,
-            payment_plan: paidExisting?.payment_plan ?? existing.payment_plan,
-            message: "Catering request already received."
-          });
-        }
         return res.status(200).json({
           success: true,
           reservation_id: existing.reservation_id,
-          paid_amount: Number(existing.downpayment_amount),
-          remaining_balance: Number(existing.remaining_balance),
+          paid_amount: paymentSummaryFields(existing).net_paid,
+          remaining_balance: paymentSummaryFields(existing).remaining_balance,
           package_total: Number(existing.package_total || existing.total_price),
-          initial_payment_due: existing.downpayment_status === "paid"
-            ? 0
-            : existing.payment_plan === "full_payment"
-              ? Number(existing.package_total || existing.total_price)
-              : roundMoney(Number(existing.package_total || existing.total_price) * 0.5),
+          required_payment_amount: getCateringRequiredAmount(existing),
+          initial_payment_due: 0,
           payment_plan: existing.payment_plan,
           message: "Catering request already received."
         });
@@ -3559,35 +3385,26 @@ app.post("/api/catering/reservations", async (req, res, next) => {
           mobilization_fee: 0,
           total_price,
           payment_plan: body.payment_plan,
-          downpayment_amount: paidAmount,
+          downpayment_amount: 0,
           remaining_balance,
-          downpayment_percent: isFullPayment ? 100 : 50,
-          downpayment_status: verifiedPayment ? "paid" : "pending",
-          downpayment_method: verifiedPayment ? body.payment_method : null,
-          downpayment_date: verifiedPayment?.paidAt ?? null,
-          downpayment_transaction_id: verifiedPayment?.transactionId ?? null,
-          full_payment_paid: isFullPayment && verifiedPayment !== null,
-          full_payment_date: isFullPayment ? verifiedPayment?.paidAt ?? null : null,
-          final_payment_status: verifiedPayment && isFullPayment ? "paid" : "pending",
-          final_payment_method: verifiedPayment && isFullPayment ? body.payment_method ?? null : null,
+          downpayment_percent: body.payment_plan === "full_payment" ? 100 : 50,
+          downpayment_status: "pending",
+          downpayment_method: null,
+          downpayment_date: null,
+          downpayment_transaction_id: null,
+          full_payment_paid: false,
+          full_payment_date: null,
+          final_payment_status: "pending",
+          final_payment_method: null,
+          final_payment_date: null,
           status: "pending_approval",
           confirmed_date: body.event_date,
-          deposit_paid: paidAmount,
+          deposit_paid: 0,
           deposit_due_date: null,
           created_by: body.customer_name
         }
       });
 
-      if (verifiedPayment) {
-        await recordVerifiedDownpayment(tx, {
-          transactionId: verifiedPayment.transactionId,
-          cateringReservationId: created.id,
-          amount: paidAmount,
-          method: body.payment_method!,
-          paidAt: verifiedPayment.paidAt ?? new Date(),
-          paymentStage: isFullPayment ? "full_payment" : "downpayment"
-        });
-      }
       await addReservationActivity(tx, {
         cateringReservationId: created.id,
         eventType: "booking_created",
@@ -3595,18 +3412,17 @@ app.post("/api/catering/reservations", async (req, res, next) => {
         actorType: "customer",
         actorName: body.customer_name,
         details: {
-          payment_stage: verifiedPayment
-            ? isFullPayment ? "full_payment" : "downpayment"
-            : "awaiting_initial_payment",
-          amount: paidAmount,
-          transaction_id: verifiedPayment?.transactionId ?? null
+          payment_plan: body.payment_plan,
+          payment_plan_percent: body.payment_plan === "full_payment" ? 100 : 50,
+          required_payment_amount: requiredPaymentAmount,
+          amount_paid: 0
         }
       });
 
       return created;
     });
 
-    if (verifiedPayment) void emailService.sendCateringConfirmation({
+    void emailService.sendCateringConfirmation({
       bookingId: reservation.reservation_id ?? inquiry_id,
       email: reservation.customer_email ?? body.customer_email,
       name: reservation.customer_name ?? body.customer_name,
@@ -3615,7 +3431,7 @@ app.post("/api/catering/reservations", async (req, res, next) => {
       packageName: selectedPackage.name,
       venueAddress: body.venue_address,
       total: reservation.total_price,
-      downpayment: paidAmount,
+      downpayment: 0,
       remaining: remaining_balance,
       status: reservation.status
     }).catch((error) => console.error("Failed to send catering confirmation email:", error));
@@ -3623,259 +3439,15 @@ app.post("/api/catering/reservations", async (req, res, next) => {
     return res.status(201).json({
       success: true,
       reservation_id: reservation.reservation_id,
-      paid_amount: paidAmount,
+      paid_amount: 0,
       remaining_balance: reservation.remaining_balance,
       package_total: total_price,
-      initial_payment_due: verifiedPayment ? 0 : expectedInitialPayment,
+      required_payment_amount: requiredPaymentAmount,
+      payment_plan_percent: body.payment_plan === "full_payment" ? 100 : 50,
+      initial_payment_due: 0,
       payment_plan: reservation.payment_plan,
-      message: verifiedPayment
-        ? "Catering request received. Staff will review it soon."
-        : "Catering request received. Complete the selected package payment before staff approval."
-    });
-  } catch (error) {
-    return next(error);
-  }
-});
-
-/**
- * Records the initial (50% or full) package payment on a pending catering request.
- * Idempotent: a transaction already claimed by this booking returns the booking unchanged.
- */
-async function applyCateringInitialPayment(reservationReference: string, transactionId: string, paymentMethod: string) {
-  const existingReservation = await prisma.cateringReservation.findUnique({
-    where: { reservation_id: reservationReference }
-  });
-  if (!existingReservation) {
-    throw new InventoryError("Reservation not found.", "BOOKING_NOT_FOUND", 404);
-  }
-
-  const isFullPayment = existingReservation.payment_plan === "full_payment";
-  const packageTotal = Number(existingReservation.package_total || existingReservation.total_price);
-  const expectedAmount = isFullPayment ? packageTotal : roundMoney(packageTotal * 0.5);
-  const verifiedPayment = await getVerifiedDownpayment(
-    transactionId,
-    reservationReference,
-    "catering",
-    paymentMethod,
-    expectedAmount,
-    isFullPayment ? "full_payment" : "downpayment"
-  );
-
-  let alreadyRecorded = false;
-  const reservation = await prisma.$transaction(async (tx) => {
-    await lockCateringReservationForUpdate(tx, existingReservation.id);
-    const current = await tx.cateringReservation.findUnique({ where: { id: existingReservation.id } });
-    if (!current) {
-      throw new InventoryError("Catering booking not found.", "BOOKING_NOT_FOUND", 404);
-    }
-    const claim = await tx.paymentTransactionClaim.findUnique({
-      where: { transaction_id: verifiedPayment.transactionId }
-    });
-    if (claim) {
-      const claimedPayment = await tx.reservationPayment.findFirst({
-        where: {
-          catering_reservation_id: current.id,
-          reference_number: verifiedPayment.transactionId
-        },
-        select: { payment_stage: true }
-      });
-      if (
-        claim.catering_reservation_id !== current.id ||
-        claimedPayment?.payment_stage !== (isFullPayment ? "full_payment" : "downpayment")
-      ) {
-        throw new InventoryError("This payment was already used for another booking.", "PAYMENT_ALREADY_CLAIMED", 409);
-      }
-      alreadyRecorded = true;
-      return tx.cateringReservation.findUnique({
-        where: { id: current.id },
-        include: { payments: { orderBy: { received_at: "asc" } } }
-      });
-    }
-    if (current.status !== "pending_approval") {
-      throw new InventoryError("Initial package payment is available only for a pending catering request.", "BOOKING_NOT_PENDING", 409);
-    }
-    if (current.downpayment_status === "paid") {
-      throw new InventoryError("The initial package payment has already been recorded.", "PAYMENT_ALREADY_RECORDED", 409);
-    }
-
-    const remaining = roundMoney(Math.max(Number(current.total_price) - expectedAmount, 0));
-    const paidAt = verifiedPayment.paidAt ?? new Date();
-    await recordVerifiedDownpayment(tx, {
-      transactionId: verifiedPayment.transactionId,
-      cateringReservationId: current.id,
-      amount: expectedAmount,
-      method: paymentMethod,
-      paidAt,
-      paymentStage: isFullPayment ? "full_payment" : "downpayment"
-    });
-    const updated = await tx.cateringReservation.update({
-      where: { id: current.id },
-      data: {
-        downpayment_amount: expectedAmount,
-        downpayment_status: "paid",
-        downpayment_method: paymentMethod,
-        downpayment_date: paidAt,
-        downpayment_transaction_id: verifiedPayment.transactionId,
-        deposit_paid: expectedAmount,
-        remaining_balance: remaining,
-        full_payment_paid: isFullPayment && remaining === 0,
-        full_payment_date: isFullPayment && remaining === 0 ? paidAt : null,
-        final_payment_status: remaining === 0 ? "paid" : "pending",
-        final_payment_method: remaining === 0 ? paymentMethod : null,
-        final_payment_date: remaining === 0 ? paidAt : null
-      },
-      include: { payments: { orderBy: { received_at: "asc" } } }
-    });
-    await addReservationActivity(tx, {
-      cateringReservationId: current.id,
-      eventType: "initial_package_payment_recorded",
-      fromStatus: current.status,
-      toStatus: updated.status,
-      actorType: "customer",
-      actorName: current.customer_name,
-      details: { amount: expectedAmount, payment_method: paymentMethod, transaction_id: verifiedPayment.transactionId }
-    });
-    return updated;
-  });
-
-  return { reservation, alreadyRecorded };
-}
-
-async function resolveCateringPayableBooking(
-  reservationReference: string,
-  purpose: PaymentPurpose
-): Promise<PayableBookingCheck> {
-  const reservation = await prisma.cateringReservation.findUnique({
-    where: { reservation_id: reservationReference }
-  });
-  if (!reservation) {
-    return { ok: false, status: 404, message: "Catering booking not found." };
-  }
-
-  const customer = {
-    name: reservation.customer_name ?? undefined,
-    email: reservation.customer_email ?? undefined,
-    phone: reservation.customer_phone ?? undefined
-  };
-
-  if (purpose === "balance") {
-    const eventDate = reservation.event_date ?? reservation.confirmed_date;
-    if (!eventDate || manilaDateKey(eventDate) <= manilaDateKey(new Date())) {
-      return { ok: false, status: 400, message: "Catering balances must be paid before the event date." };
-    }
-    if (!["confirmed", "approved"].includes(reservation.status ?? "")) {
-      return { ok: false, status: 409, message: "The catering request must be approved before paying its balance." };
-    }
-    const remainingBalance = roundMoney(Number(reservation.remaining_balance));
-    if (remainingBalance <= 0) {
-      return { ok: false, status: 400, message: "No remaining balance is due." };
-    }
-    return {
-      ok: true,
-      amount: remainingBalance,
-      lineItemName: "Catering remaining balance",
-      description: `Katana Sushi catering ${reservationReference} - remaining balance`,
-      customer
-    };
-  }
-
-  const isFullPayment = reservation.payment_plan === "full_payment";
-  if (purpose !== (isFullPayment ? "full_payment" : "downpayment")) {
-    return { ok: false, status: 400, message: "This payment does not match the booking's payment plan." };
-  }
-  if (reservation.status !== "pending_approval") {
-    return { ok: false, status: 409, message: "Initial package payment is available only for a pending catering request." };
-  }
-  if (reservation.downpayment_status === "paid") {
-    return { ok: false, status: 409, message: "The initial package payment has already been recorded." };
-  }
-
-  const packageTotal = Number(reservation.package_total || reservation.total_price);
-  const amount = isFullPayment ? packageTotal : roundMoney(packageTotal * 0.5);
-  if (!(amount > 0)) {
-    return { ok: false, status: 400, message: "There is no initial payment due for this booking." };
-  }
-  return {
-    ok: true,
-    amount,
-    lineItemName: isFullPayment ? "Catering package (paid in full)" : "Catering package downpayment (50%)",
-    description: `Katana Sushi catering ${reservationReference} - ${isFullPayment ? "full payment" : "50% downpayment"}`,
-    customer
-  };
-}
-
-registerPaymentHooks({
-  resolvePayableBooking: async ({ bookingId, reservationType, purpose }) => {
-    if (reservationType === "catering") {
-      return resolveCateringPayableBooking(bookingId, purpose);
-    }
-    return { ok: false, status: 400, message: "Online payment is available for catering bookings only." };
-  },
-  fulfillPayment: async (intent) => {
-    if (intent.reservationType !== "catering") {
-      throw new Error(`No booking handler for ${intent.reservationType} payments.`);
-    }
-
-    if (intent.purpose === "balance") {
-      await recordVerifiedCateringBalancePayment(intent.bookingId, intent.transactionId, intent.paymentMethod);
-      return;
-    }
-
-    const { reservation, alreadyRecorded } = await applyCateringInitialPayment(
-      intent.bookingId,
-      intent.transactionId,
-      intent.paymentMethod
-    );
-    if (alreadyRecorded || !reservation) {
-      return;
-    }
-
-    // PayMongo bookings skip the email at submission; send it once the payment is in.
-    const details = await prisma.cateringReservation.findUnique({
-      where: { id: reservation.id },
-      include: { package: true, inquiry: true }
-    });
-    if (details?.customer_email) {
-      void emailService.sendCateringConfirmation({
-        bookingId: details.reservation_id ?? intent.bookingId,
-        email: details.customer_email,
-        name: details.customer_name ?? "Customer",
-        date: details.event_date ?? new Date(),
-        partySize: details.headcount ?? undefined,
-        packageName: details.package?.name ?? "Catering package",
-        venueAddress: details.inquiry?.venue_type ?? "",
-        total: details.total_price,
-        downpayment: Number(details.downpayment_amount),
-        remaining: Number(details.remaining_balance),
-        status: details.status
-      }).catch((error) => console.error("Failed to send catering confirmation email:", error));
-    }
-  },
-  isAllowedReturnUrl: (url) => {
-    try {
-      const origin = new URL(url).origin;
-      return origin !== "null" && isLocalFrontendOrigin(origin);
-    } catch {
-      return false;
-    }
-  }
-});
-
-app.post("/api/catering/reservations/:reservationId/record-initial-payment", async (req, res, next) => {
-  try {
-    const body = z.object({
-      payment_transaction_id: z.string().min(1),
-      payment_method: z.enum(["cash", "gcash", "bank_transfer", "paymongo"])
-    }).parse(req.body);
-    const { reservation } = await applyCateringInitialPayment(
-      req.params.reservationId,
-      body.payment_transaction_id,
-      body.payment_method
-    );
-
-    return res.json({
-      success: true,
-      reservation: reservation ? { ...reservation, ...paymentSummaryFields(reservation) } : null
+      status: reservation.status,
+      message: "Catering request received. Staff will review it and contact you to arrange cash payment."
     });
   } catch (error) {
     return next(error);
@@ -3904,17 +3476,16 @@ app.get("/api/catering/reservations/status/:reservationId", async (req, res, nex
       mobilization_fee: Number(reservation.mobilization_fee),
       total_price: reservation.total_price,
       payment_plan: reservation.payment_plan,
+      review_status: reservation.inquiry?.status ?? null,
       downpayment_status: reservation.downpayment_status,
       initial_payment_due: reservation.downpayment_status === "paid"
         ? 0
-        : reservation.payment_plan === "full_payment"
-          ? Number(reservation.package_total || reservation.total_price)
-          : roundMoney(Number(reservation.package_total || reservation.total_price) * 0.5),
+        : getCateringPaymentFields(reservation).amount_due_to_confirm,
       downpayment_amount: reservation.downpayment_amount,
       full_payment_paid: reservation.full_payment_paid,
       remaining_paid_at_venue: reservation.remaining_paid_at_venue,
       final_payment_status: reservation.final_payment_status,
-      ...paymentSummaryFields(reservation),
+      ...getCateringPaymentFields(reservation),
       package_name: reservation.package?.name ?? null,
       package_snapshot: reservation.package_snapshot,
       venue_type: reservation.inquiry?.venue_type ?? null,
@@ -3925,22 +3496,14 @@ app.get("/api/catering/reservations/status/:reservationId", async (req, res, nex
   }
 });
 
-app.post("/api/catering/reservations/:reservationId/pay-remaining", async (req, res, next) => {
-  try {
-    const body = z.object({
-      payment_method: z.enum(["cash", "gcash", "bank_transfer", "paymongo"]),
-      payment_transaction_id: z.string().min(1)
-    }).parse(req.body);
-    const updated = await recordVerifiedCateringBalancePayment(
-      req.params.reservationId,
-      body.payment_transaction_id,
-      body.payment_method
-    );
-    return res.json({ reservation: { ...updated, ...paymentSummaryFields(updated) } });
-  } catch (error) {
-    return next(error);
-  }
-});
+for (const retiredCateringPaymentPath of [
+  "/api/catering/reservations/:reservationId/record-initial-payment",
+  "/api/catering/reservations/:reservationId/pay-remaining"
+]) {
+  app.post(retiredCateringPaymentPath, (_req, res) => res.status(410).json({
+    message: "Online catering payments are retired. Staff records cash payments on the booking."
+  }));
+}
 
 app.get("/api/customer/bookings", async (req, res, next) => {
   try {
@@ -4014,7 +3577,7 @@ app.get("/api/customer/bookings", async (req, res, next) => {
         package_name: reservation.package?.name ?? reservation.inquiry?.package_type ?? null,
         payment_plan: reservation.payment_plan,
         downpayment_amount: reservation.downpayment_amount,
-        ...paymentSummaryFields(reservation),
+        ...getCateringPaymentFields(reservation),
         reservation_status: reservation.status,
         special_requests: reservation.inquiry?.message ?? null,
         booking_url: `/reservation/status?bookingId=${reservation.reservation_id}`
@@ -4058,7 +3621,7 @@ app.get("/api/customer/bookings/:reference", async (req, res, next) => {
         total_price: reservation.total_price,
         payment_plan: reservation.payment_plan,
         downpayment_amount: reservation.downpayment_amount,
-        ...paymentSummaryFields(reservation),
+        ...getCateringPaymentFields(reservation),
         reservation_status: reservation.status,
         package_name: reservation.package?.name ?? reservation.inquiry?.package_type ?? null,
         package_snapshot: reservation.package_snapshot,
@@ -4110,11 +3673,16 @@ app.get("/api/staff/catering/reservations/pending", async (req, res, next) => {
 
     const reservations = await prisma.cateringReservation.findMany({
       where: { status: "pending_approval" },
-      include: { inquiry: true, package: true },
+      include: { inquiry: true, package: true, payments: { orderBy: { received_at: "asc" } } },
       orderBy: { created_at: "asc" }
     });
 
-    return res.json({ reservations });
+    return res.json({
+      reservations: reservations.map((reservation) => ({
+        ...reservation,
+        ...getCateringPaymentFields(reservation)
+      }))
+    });
   } catch (error) {
     return next(error);
   }
@@ -4132,7 +3700,7 @@ app.put("/api/staff/catering/reservations/:id/approve", async (req, res, next) =
       mobilizationFee: z.coerce.number().finite().min(0).max(1_000_000).optional(),
       amount: z.coerce.number().finite().min(0).max(1_000_000).optional()
     }).transform((value) => ({
-      mobilization_fee: Number(value.mobilization_fee ?? value.mobilizationFee ?? value.amount ?? 0)
+      mobilization_fee: value.mobilization_fee ?? value.mobilizationFee ?? value.amount
     })).parse(req.body ?? {});
 
     const reservation = await prisma.$transaction(async (tx) => {
@@ -4144,61 +3712,104 @@ app.put("/api/staff/catering/reservations/:id/approve", async (req, res, next) =
       if (!current) {
         throw new InventoryError("Catering booking not found.", "BOOKING_NOT_FOUND", 404);
       }
-      if (current.status !== "pending_approval") {
+      if (!["pending", "pending_approval"].includes(current.status ?? "")) {
         throw new InventoryError("Only a pending catering booking can be approved.", "BOOKING_NOT_PENDING", 409);
       }
-      if (current.downpayment_status !== "paid" || Number(current.downpayment_amount) <= 0) {
-        throw new InventoryError("A verified initial payment is required before approval.", "DOWNPAYMENT_REQUIRED", 409);
-      }
 
-      const packageIds = getCateringReservationPackageIds(current.package_ids, current.package_id);
-      if (packageIds.length === 0) {
-        throw new InventoryError("This booking has no selected catering packages.", "CATERING_PACKAGE_MISSING", 409);
-      }
       const packageTotal = Number(current.package_total || current.total_price);
-      const totalPrice = roundMoney(packageTotal + body.mobilization_fee);
-      const remainingBalance = roundMoney(Math.max(totalPrice - Number(current.downpayment_amount), 0));
+      const mobilizationFee = body.mobilization_fee ?? Number(current.mobilization_fee);
+      const totalPrice = roundMoney(packageTotal + mobilizationFee);
+      const currentSummary = paymentSummaryFields(current);
+      if (currentSummary.net_paid > totalPrice) {
+        throw new InventoryError(
+          "The reviewed total cannot be less than the amount already recorded as paid.",
+          "REVIEW_TOTAL_BELOW_PAID",
+          409
+        );
+      }
+      const remainingBalance = roundMoney(Math.max(totalPrice - currentSummary.net_paid, 0));
+      const planPercent = getCateringPlanPercent(current);
+      if (planPercent === null) {
+        throw new InventoryError(
+          "This legacy booking has no recognized 50% or 100% payment plan and needs staff review.",
+          "CATERING_PAYMENT_PLAN_UNRECOGNIZED",
+          409
+        );
+      }
+      const requiredAmount = roundMoney(totalPrice * planPercent / 100);
+      const confirmed = currentSummary.net_paid >= requiredAmount;
       const isFullyPaid = remainingBalance === 0;
       const updated = await tx.cateringReservation.update({
         where: { id: req.params.id },
         data: {
           package_total: packageTotal,
-          mobilization_fee: body.mobilization_fee,
+          mobilization_fee: mobilizationFee,
           total_price: totalPrice,
           remaining_balance: remainingBalance,
+          downpayment_amount: currentSummary.net_paid,
+          downpayment_status: confirmed ? "paid" : "pending",
+          deposit_paid: currentSummary.net_paid,
           full_payment_paid: isFullyPaid,
           full_payment_date: isFullyPaid ? current.full_payment_date ?? new Date() : null,
           final_payment_status: isFullyPaid ? "paid" : "pending",
           final_payment_method: isFullyPaid ? current.final_payment_method ?? current.downpayment_method : null,
           final_payment_date: isFullyPaid ? current.final_payment_date ?? current.downpayment_date : null,
-          status: "confirmed"
+          status: confirmed ? "confirmed" : current.status
         }
       });
-      await createCateringIngredientLocks(
-        tx,
-        current.id,
-        packageIds,
-        getCateringReservationPackageQuantities(current.package_snapshot),
-        user.sub
-      );
+
+      if (confirmed && !current.ingredients_locked) {
+        const packageIds = getCateringReservationPackageIds(current.package_ids, current.package_id);
+        if (packageIds.length === 0) {
+          throw new InventoryError("This booking has no selected catering packages.", "CATERING_PACKAGE_MISSING", 409);
+        }
+        await createCateringIngredientLocks(
+          tx,
+          current.id,
+          packageIds,
+          getCateringReservationPackageQuantities(current.package_snapshot),
+          user.sub
+        );
+      }
       await addReservationActivity(tx, {
         cateringReservationId: updated.id,
-        eventType: "status_changed",
+        eventType: "catering.reviewed",
         fromStatus: current.status,
         toStatus: updated.status,
         actorType: "staff",
         actorId: user.sub,
-        reason: "Booking approved",
+        actorName: user.email,
+        reason: "Booking reviewed; customer contacted outside the system",
         details: {
           package_total: packageTotal,
-          mobilization_fee: body.mobilization_fee,
+          mobilization_fee: mobilizationFee,
           total_price: totalPrice,
+          payment_plan: current.payment_plan,
+          payment_plan_percent: planPercent,
+          required_payment_amount: requiredAmount,
+          net_paid: currentSummary.net_paid,
           remaining_balance: remainingBalance
         }
       });
 
       if (updated.inquiry_id) {
-        await tx.cateringInquiry.update({ where: { id: updated.inquiry_id }, data: { status: "confirmed" } });
+        await tx.cateringInquiry.update({
+          where: { id: updated.inquiry_id },
+          data: { status: confirmed ? "confirmed" : "contacted" }
+        });
+      }
+
+      if (confirmed && current.status !== "confirmed") {
+        await addReservationActivity(tx, {
+          cateringReservationId: updated.id,
+          eventType: "catering.confirmed",
+          fromStatus: current.status,
+          toStatus: "confirmed",
+          actorType: "staff",
+          actorId: user.sub,
+          actorName: user.email,
+          details: { net_paid: currentSummary.net_paid, required_payment_amount: requiredAmount }
+        });
       }
 
       return tx.cateringReservation.findUnique({
@@ -4207,23 +3818,7 @@ app.put("/api/staff/catering/reservations/:id/approve", async (req, res, next) =
       });
     });
 
-    if (reservation) {
-      void emailService.sendCateringApproval({
-        bookingId: reservation.reservation_id ?? reservation.id,
-        email: reservation.customer_email ?? reservation.inquiry?.customer_email ?? "",
-        name: reservation.customer_name ?? reservation.inquiry?.customer_name ?? "Customer",
-        date: reservation.event_date ?? reservation.inquiry?.event_date ?? new Date(),
-        partySize: reservation.headcount ?? reservation.inquiry?.headcount,
-        packageName: reservation.package?.name,
-        venueAddress: reservation.inquiry?.venue_type,
-        total: reservation.total_price,
-        downpayment: reservation.downpayment_amount,
-        remaining: reservation.remaining_balance,
-        status: reservation.status
-      }).catch((error) => console.error("Failed to send catering approval email:", error));
-    }
-
-    return res.json({ reservation });
+    return res.json({ reservation: reservation ? { ...reservation, ...getCateringPaymentFields(reservation) } : null });
   } catch (error) {
     return next(error);
   }
@@ -4244,6 +3839,13 @@ app.put("/api/staff/catering/reservations/:id/decline", async (req, res, next) =
       if (!["pending", "pending_approval"].includes(current.status ?? "")) {
         throw new InventoryError("Only a pending catering booking can be declined.", "BOOKING_NOT_PENDING", 409);
       }
+      await cancelReservationIngredientLocks(
+        tx,
+        current.id,
+        user.sub,
+        body.reason,
+        current.reservation_id ?? current.id
+      );
       if (current.inquiry_id) {
         await tx.cateringInquiry.update({
           where: { id: current.inquiry_id },
@@ -4254,21 +3856,19 @@ app.put("/api/staff/catering/reservations/:id/decline", async (req, res, next) =
         where: { id: current.id },
         data: {
           status: "declined",
-          remaining_balance: Math.max(
-            Number(current.total_price) - Number(current.downpayment_amount),
-            0
-          ),
+          remaining_balance: paymentSummaryFields(current).remaining_balance,
           final_payment_status: current.full_payment_paid ? "paid" : "pending"
         },
         include: { payments: true }
       });
       await addReservationActivity(tx, {
         cateringReservationId: current.id,
-        eventType: "booking_declined",
+        eventType: "catering.declined",
         fromStatus: current.status,
         toStatus: updated.status,
         actorType: "staff",
         actorId: user.sub,
+        actorName: user.email,
         reason: body.reason,
         details: { refund_handled_manually: true }
       });
@@ -4291,7 +3891,7 @@ app.put("/api/staff/catering/reservations/:id/cancel", async (req, res, next) =>
     const body = z.object({
       reason: z.string().min(1),
       amount: z.coerce.number().min(0).optional(),
-      payment_method: z.enum(["cash", "gcash", "bank_transfer"]).optional(),
+      payment_method: z.literal("cash").optional(),
       reference_number: z.string().optional().nullable(),
       cash_received: z.coerce.number().min(0).optional().nullable()
     }).parse(req.body);
@@ -4315,7 +3915,7 @@ app.put("/api/staff/catering/reservations/:id/cancel", async (req, res, next) =>
         throw new InventoryError("This catering booking was already cancelled and cannot be cancelled again.", "BOOKING_ALREADY_CANCELLED", 409);
       }
 
-      const preparationStarted = ["in_progress", "preparing"].includes(current.status ?? "");
+      const preparationStarted = ["in_progress", "preparing", "pending_final_payment"].includes(current.status ?? "");
       if (preparationStarted) {
         const locks = await tx.cateringIngredientLock.findMany({
           where: { catering_reservation_id: current.id, is_released: false }
@@ -4366,6 +3966,16 @@ app.put("/api/staff/catering/reservations/:id/cancel", async (req, res, next) =>
             recorded_by_id: user.sub
           }
         });
+        await addReservationActivity(tx, {
+          cateringReservationId: current.id,
+          eventType: "catering.forfeiture_recorded",
+          fromStatus: current.status,
+          toStatus: current.status,
+          actorType: "staff",
+          actorId: user.sub,
+          actorName: user.email,
+          details: { amount: forfeitureAmount, payment_stage: "forfeited_fee" }
+        });
       }
 
       if (current.inquiry_id) {
@@ -4393,11 +4003,12 @@ app.put("/api/staff/catering/reservations/:id/cancel", async (req, res, next) =>
       });
       await addReservationActivity(tx, {
         cateringReservationId: current.id,
-        eventType: "booking_cancelled",
+        eventType: "catering.cancelled",
         fromStatus: current.status,
         toStatus: updated.status,
         actorType: "staff",
         actorId: user.sub,
+        actorName: user.email,
         reason: body.reason,
         details: {
           forfeited_amount: forfeitureAmount,
@@ -4447,6 +4058,16 @@ app.put("/api/staff/catering/reservations/:id/no-show", async (req, res, next) =
             recorded_by_id: user.sub
           }
         });
+        await addReservationActivity(tx, {
+          cateringReservationId: current.id,
+          eventType: "catering.forfeiture_recorded",
+          fromStatus: current.status,
+          toStatus: current.status,
+          actorType: "staff",
+          actorId: user.sub,
+          actorName: user.email,
+          details: { amount: forfeitureAmount, payment_stage: "forfeited_fee" }
+        });
       }
       const updated = await tx.cateringReservation.update({
         where: { id: current.id },
@@ -4455,11 +4076,12 @@ app.put("/api/staff/catering/reservations/:id/no-show", async (req, res, next) =
       });
       await addReservationActivity(tx, {
         cateringReservationId: current.id,
-        eventType: "booking_no_show",
+        eventType: "catering.no_show",
         fromStatus: current.status,
         toStatus: updated.status,
         actorType: "staff",
         actorId: user.sub,
+        actorName: user.email,
         reason: body.reason,
         details: { forfeited_amount: forfeitureAmount }
       });
@@ -4483,15 +4105,32 @@ app.put("/api/staff/catering/reservations/:id/start-event", async (req, res, nex
       await lockCateringReservationForUpdate(tx, req.params.id);
       const current = await tx.cateringReservation.findUnique({
         where: { id: req.params.id },
-        include: { inquiry: true }
+        include: { inquiry: true, payments: { orderBy: { received_at: "asc" } } }
       });
 
       if (!current) {
         throw Object.assign(new Error("Reservation not found"), { statusCode: 404 });
       }
 
-      if (current.status !== "confirmed") {
+      if (!["confirmed", "approved"].includes(current.status ?? "")) {
         throw new InventoryError("Only a confirmed catering booking can be started.", "BOOKING_NOT_CONFIRMED", 409);
+      }
+      const { net_paid: netPaid } = paymentSummaryFields(current);
+      const requiredAmount = getCateringRequiredAmount(current);
+      if (requiredAmount === null) {
+        throw new InventoryError(
+          "This legacy booking has no recognized 50% or 100% payment plan and needs staff review.",
+          "CATERING_PAYMENT_PLAN_UNRECOGNIZED",
+          409
+        );
+      }
+      if (netPaid < requiredAmount) {
+        const due = roundMoney(requiredAmount - netPaid);
+        throw new InventoryError(
+          `This booking needs PHP ${due.toFixed(2)} more to reach its payment-plan confirmation amount.`,
+          "CATERING_CONFIRMATION_PAYMENT_DUE",
+          409
+        );
       }
 
       if (!current.ingredients_locked) {
@@ -4521,11 +4160,12 @@ app.put("/api/staff/catering/reservations/:id/start-event", async (req, res, nex
       });
       await addReservationActivity(tx, {
         cateringReservationId: current.id,
-        eventType: "status_changed",
+        eventType: "catering.event_started",
         fromStatus: current.status,
         toStatus: started.status,
         actorType: "staff",
         actorId: user.sub,
+        actorName: user.email,
         reason: "Catering preparation started"
       });
       return started;
@@ -4544,10 +4184,10 @@ app.post("/api/staff/catering/reservations/:id/record-payment", async (req, res,
       return;
     }
 
-    const body = reservationPaymentBodySchema.parse(req.body);
-    const updated = await recordCateringReservationPayment(req.params.id, body, user.sub);
+    const body = cateringManualPaymentBodySchema.parse(req.body);
+    const updated = await recordCateringReservationPayment(req.params.id, body, user.sub, user.email);
 
-    return res.json({ reservation: { ...updated, ...paymentSummaryFields(updated) } });
+    return res.json({ reservation: { ...updated, ...getCateringPaymentFields(updated) } });
   } catch (error) {
     return next(error);
   }
@@ -4561,14 +4201,10 @@ app.post("/api/staff/catering/reservations/:id/record-cash-payment", async (req,
       return;
     }
 
-    const body = reservationPaymentBodySchema.parse({
-      ...req.body,
-      payment_method: "cash",
-      cash_received: req.body?.cash_received ?? req.body?.amount
-    });
-    const updated = await recordCateringReservationPayment(req.params.id, body, user.sub);
+    const body = cateringManualPaymentBodySchema.parse(req.body);
+    const updated = await recordCateringReservationPayment(req.params.id, body, user.sub, user.email);
 
-    return res.json({ reservation: { ...updated, ...paymentSummaryFields(updated) } });
+    return res.json({ reservation: { ...updated, ...getCateringPaymentFields(updated) } });
   } catch (error) {
     return next(error);
   }
@@ -5280,7 +4916,7 @@ app.get("/api/staff/reservations/all", async (req, res, next) => {
         payment_plan: reservation.payment_plan,
         downpayment_amount: reservation.downpayment_amount,
         total_price: reservation.total_price,
-        ...paymentSummaryFields(reservation),
+        ...getCateringPaymentFields(reservation),
         package_name: reservation.package?.name ?? reservation.inquiry?.package_type ?? null,
         venue_type: reservation.inquiry?.venue_type ?? null
       }))
@@ -5507,7 +5143,7 @@ app.put("/api/staff/reservations/:id/cancel", async (req, res, next) => {
     const body = z.object({
       reason: z.string().min(1),
       amount: z.coerce.number().min(0).optional(),
-      payment_method: z.enum(["cash", "gcash", "bank_transfer"]).optional(),
+      payment_method: z.literal("cash").optional(),
       reference_number: z.string().optional().nullable(),
       cash_received: z.coerce.number().min(0).optional().nullable(),
       prepared_ingredients: z.array(z.object({
@@ -5933,7 +5569,7 @@ app.post("/api/staff/catering/reservations/confirm", async (req, res, next) => {
   const user = requireRole(req, res, ["admin", "event_coordinator"]);
   if (!user) return;
   return res.status(409).json({
-    message: "Catering bookings must be submitted with a verified downpayment, then approved from the pending bookings list."
+    message: "Record staff-entered cash payments on the booking. It becomes confirmed automatically when its required plan amount is reached."
   });
 });
 
@@ -5957,7 +5593,7 @@ app.get("/api/staff/catering/reservations", async (req, res, next) => {
     return res.json({
       reservations: reservations.map((reservation) => ({
         ...reservation,
-        ...paymentSummaryFields(reservation)
+        ...getCateringPaymentFields(reservation)
       }))
     });
   } catch (error) {
@@ -6132,13 +5768,17 @@ async function completeCateringReservation(req: Request, res: Response, next: Ne
         throw new InventoryError("This catering booking is already closed.", "BOOKING_ALREADY_CLOSED", 409);
       }
 
-      if (!["in_progress", "preparing"].includes(current.status ?? "")) {
+      if (!["in_progress", "preparing", "pending_final_payment"].includes(current.status ?? "")) {
         throw new InventoryError("Start catering preparation before completing this booking.", "BOOKING_NOT_IN_PROGRESS", 409);
       }
 
       const { remaining_balance: remainingBalance } = paymentSummaryFields(current);
       if (remainingBalance > 0) {
-        throw new InventoryError("Full payment is required before this catering booking can be completed.", "FULL_PAYMENT_REQUIRED", 409);
+        throw new InventoryError(
+          `Catering booking cannot be completed; PHP ${remainingBalance.toFixed(2)} is still due.`,
+          "CATERING_BALANCE_DUE",
+          409
+        );
       }
 
       await releaseCateringLocks(
@@ -6154,11 +5794,12 @@ async function completeCateringReservation(req: Request, res: Response, next: Ne
       });
       await addReservationActivity(tx, {
         cateringReservationId: current.id,
-        eventType: "status_changed",
+        eventType: "catering.event_completed",
         fromStatus: current.status,
         toStatus: completed.status,
         actorType: "staff",
         actorId: user.sub,
+        actorName: user.email,
         reason: "Catering event served"
       });
       return completed;
@@ -10244,7 +9885,7 @@ app.post("/api/pos/transaction", async (req, res, next) => {
         customerName: z.string().optional(),
         transactionNumber: z.string().trim().min(1).max(64).optional(),
         transactionType: z.enum(["dine_in", "takeout", "unlimited"]),
-        paymentMethod: z.enum(["cash", "gcash", "bank_transfer"]),
+        paymentMethod: z.literal("cash"),
         cashReceived: z.coerce.number().nonnegative().optional(),
         items: z.array(posItemSchema).min(1),
         ...posDiscountFields

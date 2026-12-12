@@ -76,15 +76,12 @@ export class EmailService {
     await this.send(
       details.email,
       `Catering request received - ${details.bookingId}`,
-      this.renderCateringEmail(details, "Catering Request Received", "pending approval")
-    );
-  }
-
-  async sendCateringApproval(details: CateringEmailDetails): Promise<void> {
-    await this.send(
-      details.email,
-      `Catering booking confirmed - ${details.bookingId}`,
-      this.renderCateringEmail(details, "Catering Booking Confirmed", "confirmed")
+      this.renderCateringEmail(
+        details,
+        "Catering Request Received",
+        "pending approval",
+        "No payment was collected when you booked. Our staff will review your request and contact you to arrange cash payment."
+      )
     );
   }
 
@@ -124,13 +121,19 @@ export class EmailService {
     );
   }
 
-  private renderCateringEmail(details: CateringEmailDetails, title: string, status: string): string {
+  private renderCateringEmail(
+    details: CateringEmailDetails,
+    title: string,
+    status: string,
+    notice?: string
+  ): string {
     return this.layout(
       title,
       details.name,
       `
         ${this.bookingSummary(details.bookingId, details.date, null, details.partySize, "Event date")}
         ${this.status(status)}
+        ${notice ? `<p>${this.escape(notice)}</p>` : ""}
         ${details.packageName ? `<p><strong>Package:</strong> ${this.escape(details.packageName)}</p>` : ""}
         ${details.venueAddress ? `<p><strong>Venue:</strong> ${this.escape(details.venueAddress)}</p>` : ""}
         ${this.items(details.items)}

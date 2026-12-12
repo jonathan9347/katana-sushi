@@ -5,7 +5,6 @@ import { getApiErrorMessage } from "../../lib/errors";
 import { ReservationReceipt, type ReservationReceiptData } from "./ReservationReceipt";
 import { Button } from "./button";
 import { Dialog } from "./dialog";
-import { Select } from "./select";
 import { formatManilaDate, manilaDateKey, todayManilaDateKey } from "../../lib/dateTime";
 import { formatDateTime, humanizeEnum, shortRef } from "../../lib/display";
 import { renderCateringReceipt } from "../../print/receiptTemplates";
@@ -45,7 +44,7 @@ function renderActions(actions: ReservationDetailsModalProps["actions"]) {
 function methodLabel(method: string) {
   if (method === "bank_transfer") return "BPI";
   if (method === "gcash") return "GCash";
-  if (method === "paymongo") return "PayMongo (online)";
+  if (method === "paymongo") return "PayMongo";
   return humanizeEnum(method);
 }
 
@@ -64,11 +63,9 @@ export function ReservationDetailsModal({ open, title, reservation, actions, onP
   const tabButtonRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const [activity, setActivity] = useState<NonNullable<ReservationReceiptData["activity"]>>([]);
   const [activityError, setActivityError] = useState<string | null>(null);
-  const [paymentMethod, setPaymentMethod] = useState("cash");
   const [isPrintingReceipt, setIsPrintingReceipt] = useState(false);
   const [printError, setPrintError] = useState<string | null>(null);
   const [amount, setAmount] = useState("");
-  const [referenceNumber, setReferenceNumber] = useState("");
   const [cashReceived, setCashReceived] = useState("");
   const [overrideReason, setOverrideReason] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -84,7 +81,6 @@ export function ReservationDetailsModal({ open, title, reservation, actions, onP
     reservation?.type !== "catering" ||
     ["confirmed", "approved", "in_progress", "preparing", "pending_final_payment"].includes(reservation?.status?.toLowerCase() ?? "")
   ) && !["cancelled", "canceled", "declined", "rejected", "expired", "no-show", "no_show", "completed"].includes(reservation?.status?.toLowerCase() ?? "");
-  const needsReference = paymentMethod !== "cash";
   const endpoint = useMemo(() => {
     if (!reservation?.id) return "";
     return reservation.type === "catering"
@@ -95,9 +91,7 @@ export function ReservationDetailsModal({ open, title, reservation, actions, onP
   useEffect(() => {
     if (!open || !reservation) return;
     setActiveTab("overview");
-    setPaymentMethod("cash");
     setAmount(String(Number(reservation.remaining_balance ?? 0).toFixed(2)));
-    setReferenceNumber("");
     setCashReceived(String(Number(reservation.remaining_balance ?? 0).toFixed(2)));
     setOverrideReason("");
     setError(null);
@@ -155,9 +149,8 @@ export function ReservationDetailsModal({ open, title, reservation, actions, onP
     try {
       await api.post(endpoint, {
         amount: Number(amount),
-        payment_method: paymentMethod,
-        reference_number: needsReference ? referenceNumber : undefined,
-        cash_received: paymentMethod === "cash" ? Number(cashReceived || amount) : undefined,
+        payment_method: "cash",
+        cash_received: Number(cashReceived || amount),
         override_reason: offBookingDate ? overrideReason.trim() : undefined,
         received_by: "Staff"
       });
@@ -172,7 +165,14 @@ export function ReservationDetailsModal({ open, title, reservation, actions, onP
     }
   }
 
-  const paymentControls = !readOnly && reservation ? (
+  const paymentControls = !readOnly && reservation?.type === "catering" ? (
+    <div className="rounded-[10px] border border-[#f1dede] bg-[#fffafa] p-4 text-sm text-[#4a4350]">
+      {["pending", "pending_approval"].includes(reservation.status?.toLowerCase() ?? "") &&
+      reservation.inquiry_status !== "contacted"
+        ? "Review the booking and contact the customer before recording payment."
+        : "Manual cash payments are recorded with the catering booking. Use the Record payment action to enter a payment and view its history."}
+    </div>
+  ) : !readOnly && reservation ? (
     <div className="rounded-[10px] border border-[#f1dede] bg-[#fffafa] p-4">
       <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
         <div>
@@ -192,28 +192,13 @@ export function ReservationDetailsModal({ open, title, reservation, actions, onP
       {canRecordPayment ? (
         <form className="mt-4 grid gap-3 md:grid-cols-2" onSubmit={recordPayment}>
           <label className="grid min-w-0 gap-1 text-sm font-semibold text-slate-700">
-            Method
-            <Select className="w-full min-w-0" value={paymentMethod} onChange={(event) => setPaymentMethod(event.target.value)}>
-              <option value="cash">{methodLabel("cash")}</option>
-              <option value="gcash">{methodLabel("gcash")}</option>
-              <option value="bank_transfer">{methodLabel("bank_transfer")}</option>
-            </Select>
-          </label>
-          <label className="grid min-w-0 gap-1 text-sm font-semibold text-slate-700">
             Amount received
             <input className="h-10 w-full min-w-0 rounded-md border border-[#e6e4ea] px-3 text-sm transition focus:border-[#a82e27] focus:ring-4 focus:ring-[#a82e2720]" type="number" min="0.01" step="0.01" value={amount} onChange={(event) => setAmount(event.target.value)} />
           </label>
-          {paymentMethod === "cash" ? (
-            <label className="grid min-w-0 gap-1 text-sm font-semibold text-slate-700 md:col-span-2">
-              Cash tendered
-              <input className="h-10 w-full min-w-0 rounded-md border border-[#e6e4ea] px-3 text-sm transition focus:border-[#a82e27] focus:ring-4 focus:ring-[#a82e2720]" type="number" min="0.01" step="0.01" value={cashReceived} onChange={(event) => setCashReceived(event.target.value)} />
-            </label>
-          ) : (
-            <label className="grid min-w-0 gap-1 text-sm font-semibold text-slate-700 md:col-span-2">
-              Reference number
-              <input className="h-10 w-full min-w-0 rounded-md border border-[#e6e4ea] px-3 text-sm transition focus:border-[#a82e27] focus:ring-4 focus:ring-[#a82e2720]" value={referenceNumber} onChange={(event) => setReferenceNumber(event.target.value)} />
-            </label>
-          )}
+          <label className="grid min-w-0 gap-1 text-sm font-semibold text-slate-700 md:col-span-2">
+            Cash tendered
+            <input className="h-10 w-full min-w-0 rounded-md border border-[#e6e4ea] px-3 text-sm transition focus:border-[#a82e27] focus:ring-4 focus:ring-[#a82e2720]" type="number" min="0.01" step="0.01" value={cashReceived} onChange={(event) => setCashReceived(event.target.value)} />
+          </label>
           {offBookingDate && isAdmin ? (
             <label className="grid min-w-0 gap-1 text-sm font-semibold text-slate-700 md:col-span-2">
               Admin override reason
@@ -232,7 +217,7 @@ export function ReservationDetailsModal({ open, title, reservation, actions, onP
             </p>
           ) : null}
           <div className="flex items-end md:col-span-2">
-            <Button className="w-full" type="submit" disabled={isSubmitting || !amount || (needsReference && !referenceNumber.trim()) || (offBookingDate && (!isAdmin || !overrideReason.trim()))}>
+            <Button className="w-full" type="submit" disabled={isSubmitting || !amount || (offBookingDate && (!isAdmin || !overrideReason.trim()))}>
               {isSubmitting ? "Recording..." : "Record payment"}
             </Button>
           </div>
@@ -497,7 +482,8 @@ export function ReservationDetailsModal({ open, title, reservation, actions, onP
                 </div>
                 <div className="mt-3 h-[8px] overflow-hidden rounded-full bg-[#eadfe1]"><div className="h-full rounded-full bg-[#2f8a62] transition-all" style={{ width: `${progressPercent}%` }} /></div>
                 <div className="mt-4 space-y-2 text-sm text-[#7b6f72]">
-                  <div className="flex items-center justify-between gap-2"><span>Plan</span><strong className="text-[#1c1214]">{reservation?.payment_plan ? humanizeEnum(reservation.payment_plan) : "N/A"}</strong></div>
+                  <div className="flex items-center justify-between gap-2"><span>Plan</span><strong className="text-[#1c1214]">{reservation?.payment_plan_percent ? `Pay ${reservation.payment_plan_percent}%` : reservation?.payment_plan ? humanizeEnum(reservation.payment_plan) : "N/A"}</strong></div>
+                  {reservation?.type === "catering" && <div className="flex items-center justify-between gap-2"><span>Required to confirm</span><strong className="text-[#1c1214]">{reservation.required_payment_amount == null ? "Needs staff review" : new Intl.NumberFormat("en-PH", { style: "currency", currency: "PHP" }).format(reservation.required_payment_amount)}</strong></div>}
                   <div className="flex items-center justify-between gap-2"><span>Amount paid</span><strong className="text-[#1c1214]">{new Intl.NumberFormat("en-PH", { style: "currency", currency: "PHP" }).format(totalPaid)}</strong></div>
                   <div className="flex items-center justify-between gap-2"><span>Remaining</span><strong className="text-[#1c1214]">{new Intl.NumberFormat("en-PH", { style: "currency", currency: "PHP" }).format(remainingBalance)}</strong></div>
                 </div>

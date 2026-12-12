@@ -172,7 +172,7 @@ export default function CateringInquiry() {
         <section className="mx-auto w-full max-w-md customer-card p-5 shadow-sm">
           <h1 className="text-xl font-bold text-slate-950">Inquiry Sent</h1>
           <p className="mt-3 rounded-md bg-emerald-50 px-3 py-2 text-sm font-semibold text-emerald-800">Inquiry ID: {inquiryId}</p>
-          <p className="mt-4 text-sm text-slate-700">Our event team will contact you soon with the final quote and payment options.</p>
+          <p className="mt-4 text-sm text-slate-700">Our event team will contact you soon with the final quote and cash payment arrangements.</p>
         </section>
       </main>
     );

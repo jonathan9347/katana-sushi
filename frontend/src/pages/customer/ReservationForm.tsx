@@ -1,22 +1,11 @@
 import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import axios from "axios";
 import { CalendarCheck, Check, ChevronDown, Search, ShoppingCart } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { api, resolveBackendImageUrl, resolveImageUrl } from "../../lib/api";
 import BackToHome from "../../components/layout/BackToHome";
 import { getApiErrorMessage } from "../../lib/errors";
 import { Dialog } from "../../components/ui/dialog";
-import {
-  clearCustomerPaymentAttempt,
-  createPaymentIntent,
-  getOrCreateCustomerPaymentAttempt,
-  getPaymentStatus,
-  getSavedCustomerPaymentAttempt,
-  saveCustomerPaymentIntentReference,
-  verifyPayment,
-  type PaymentMethod
-} from "../../lib/payment";
 import { formatManilaDateTime, formatTime12, todayManilaDateKey } from "../../lib/dateTime";
 import {
   clampReservationTime,
@@ -240,11 +229,8 @@ export default function ReservationForm() {
   const [menuSearch, setMenuSearch] = useState("");
   const [selectedUnlimitedProductQuantities, setSelectedUnlimitedProductQuantities] = useState<Record<string, number>>({});
 
-  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("cash");
-  const [paymentPlan, setPaymentPlan] = useState<"full_payment" | "pay_at_venue">("pay_at_venue");
   const [acknowledged, setAcknowledged] = useState(false);
   const [message, setMessage] = useState("");
-  const [paymentNotice, setPaymentNotice] = useState("");
   const [isProcessingPayment, setIsProcessingPayment] = useState(false);
   const [success, setSuccess] = useState<ReservationSuccess | null>(null);
   const [bookingDetailsOpen, setBookingDetailsOpen] = useState(true);
@@ -286,71 +272,6 @@ export default function ReservationForm() {
       time: ""
     }));
   }, [reservationRules, reservationRulesData, clockTick]);
-
-  useEffect(() => {
-    let cancelled = false;
-    let attempt: ReturnType<typeof getSavedCustomerPaymentAttempt>;
-
-    try {
-      attempt = getSavedCustomerPaymentAttempt("dine_in");
-    } catch {
-      setPaymentNotice("Payment recovery is unavailable in this browser session. Keep this tab open while paying.");
-      return;
-    }
-
-    if (!attempt?.referenceId) {
-      return;
-    }
-
-    getPaymentStatus(attempt.referenceId)
-      .then(async (status) => {
-        if (cancelled) {
-          return;
-        }
-
-        if (status.status === "paid") {
-          try {
-            const booking = await api.get<{
-              downpayment_amount: number;
-              remaining_balance: number;
-              payment_plan: "full_payment" | "pay_at_venue";
-              net_paid: number;
-            }>(`/api/reservations/status/${encodeURIComponent(attempt.bookingId)}`);
-            if (cancelled) {
-              return;
-            }
-            clearCustomerPaymentAttempt("dine_in", attempt.bookingId);
-            setSuccess({
-              bookingId: attempt.bookingId,
-              paidAmount: Number(booking.data.net_paid),
-              remainingBalance: Number(booking.data.remaining_balance),
-              paymentPlan: booking.data.payment_plan
-            });
-            return;
-          } catch (error) {
-            if (!axios.isAxiosError(error) || error.response?.status !== 404) {
-              throw error;
-            }
-          }
-
-          setPaymentNotice("A completed payment was found. Re-enter the same reservation details and select Pay to finish your booking.");
-        } else if (status.status === "created" || status.status === "pending") {
-          setPaymentNotice("A payment is still in progress. Re-enter the same reservation details and select Pay to continue.");
-        } else {
-          clearCustomerPaymentAttempt("dine_in", attempt?.bookingId);
-          setPaymentNotice("The previous payment attempt ended. You can start a new payment.");
-        }
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setPaymentNotice("Could not check the previous payment status. Reconnect and try again before starting another payment.");
-        }
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, []);
 
   const {
     data: productsData,
@@ -513,7 +434,7 @@ export default function ReservationForm() {
       saved = localStorage.getItem("katana-customer-dine-in-cart");
     } catch (error) {
       if (error instanceof DOMException) {
-        setPaymentNotice("This browser does not allow saving your cart. Your current cart will remain available until you leave this page.");
+        setMessage("This browser does not allow saving your cart. Your current cart will remain available until you leave this page.");
         setCartHydrated(true);
         return;
       }
@@ -576,7 +497,7 @@ export default function ReservationForm() {
       }));
     } catch (error) {
       if (error instanceof DOMException) {
-        setPaymentNotice("This browser cannot save your cart across page refreshes.");
+        setMessage("This browser cannot save your cart across page refreshes.");
         return;
       }
       throw error;
@@ -712,8 +633,6 @@ export default function ReservationForm() {
         lineTotal: item.price * item.quantity,
         canIncrease: item.quantity < (availabilityByProduct.get(item.product_id)?.maximum_quantity ?? 0)
       }));
-  const isFullPayment = paymentPlan === "full_payment";
-  const paymentAmount = isFullPayment ? totalPrice : 0;
   const unavailableSelectedItems = (reservationType === "dine_in" ? cartItems : selectedUnlimitedProducts)
     .filter((item) => (availabilityByProduct.get(item.product_id)?.maximum_quantity ?? 0) < item.quantity);
   const menuDataUnavailable = productsLoading || productsError || !cartHydrated ||
@@ -925,7 +844,6 @@ export default function ReservationForm() {
 
     paymentInFlightRef.current = true;
     setMessage("");
-    setPaymentNotice("");
     setIsProcessingPayment(true);
 
     if (!acknowledged) {
@@ -999,71 +917,16 @@ export default function ReservationForm() {
         reservation_type: reservationType,
         selected_products: reservationType === "dine_in" ? cartItems : selectedUnlimitedProducts,
         unlimited_package_id: reservationType === "unlimited" ? unlimitedSettingsData?.id : undefined,
-        payment_plan: paymentPlan,
-        payment_method: isFullPayment ? paymentMethod : null
+        payment_plan: "pay_at_venue",
+        payment_method: null
       };
-      let reservationReference: string | undefined;
-      let paymentInstructions: string | undefined;
-      let transactionId: string | undefined;
-
-      if (isFullPayment) {
-        const attempt = await getOrCreateCustomerPaymentAttempt(
-          "dine_in",
-          { bookingPayload, paymentAmount },
-          reservationType === "unlimited" ? "KTN-UNL" : "KTN-DINE",
-          "full_payment"
-        );
-        reservationReference = attempt.bookingId;
-        const paymentIntent = await createPaymentIntent({
-          amount: paymentAmount,
-          paymentMethod,
-          bookingId: reservationReference,
-          reservationType: "dine_in",
-          purpose: "full_payment",
-          idempotencyKey: attempt.idempotencyKey,
-          description: `Full reservation payment for ${reservationType === "unlimited" ? "Unlimited plan" : "Dine-in"}`
-        });
-
-        if (!paymentIntent.success) {
-          throw new Error(paymentIntent.message || "Unable to start payment.");
-        }
-
-        saveCustomerPaymentIntentReference("dine_in", reservationReference, paymentIntent.referenceId);
-        const verification = await verifyPayment({
-          referenceId: paymentIntent.referenceId,
-          bookingId: reservationReference,
-          gatewayData: {
-            amount: paymentAmount,
-            paymentMethod,
-            paymentPlan,
-            reservationType: "dine_in"
-          }
-        });
-
-        if (!verification.success || verification.status !== "paid") {
-          if (verification.status === "failed") {
-            clearCustomerPaymentAttempt("dine_in", reservationReference);
-          }
-          throw new Error(verification.message || "Payment verification failed.");
-        }
-        transactionId = verification.transactionId;
-        paymentInstructions = paymentIntent.instructions;
-      }
 
       const response = await api.post<{
         booking_id: string;
         paid_amount: number;
         remaining_balance: number;
         payment_plan: "full_payment" | "pay_at_venue";
-      }>('/api/reservations/dine-in', {
-        ...bookingPayload,
-        ...(transactionId ? { payment_transaction_id: transactionId } : {}),
-        ...(reservationReference ? { booking_id: reservationReference } : {})
-      });
-
-      if (reservationReference) {
-        clearCustomerPaymentAttempt("dine_in", reservationReference);
-      }
+      }>('/api/reservations/dine-in', bookingPayload);
       setSuccess({
         bookingId: response.data.booking_id,
         paidAmount: response.data.paid_amount,
@@ -1071,11 +934,8 @@ export default function ReservationForm() {
         paymentPlan: response.data.payment_plan
       });
       setDetailsOpen(false);
-      if (paymentInstructions) {
-        setPaymentNotice(paymentInstructions);
-      }
     } catch (error) {
-      setMessage(getApiErrorMessage(error, "Payment failed. Please try again or choose another payment method."));
+      setMessage(getApiErrorMessage(error, "Booking failed. Please review the details and try again."));
     } finally {
       paymentInFlightRef.current = false;
       setIsProcessingPayment(false);
@@ -1568,32 +1428,13 @@ export default function ReservationForm() {
                       </div>
                     </section>
 
-                    <section className="reservation-panel-section" aria-label="Payment options">
-                      <div className="reservation-payment-options" role="radiogroup" aria-label="Payment options">
-                        <label className={`reservation-payment-option ${paymentPlan === "full_payment" ? "is-selected" : ""}`}>
-                          <input
-                            type="radio"
-                            name="reservation-payment-plan"
-                            value="full_payment"
-                            checked={paymentPlan === "full_payment"}
-                            onChange={() => setPaymentPlan("full_payment")}
-                          />
-                          <span className="reservation-payment-option-title">Pay in full now</span>
-                        </label>
-                        <label className={`reservation-payment-option ${paymentPlan === "pay_at_venue" ? "is-selected" : ""}`}>
-                          <input
-                            type="radio"
-                            name="reservation-payment-plan"
-                            value="pay_at_venue"
-                            checked={paymentPlan === "pay_at_venue"}
-                            onChange={() => setPaymentPlan("pay_at_venue")}
-                          />
-                          <span className="reservation-payment-option-title">Pay at the restaurant when I arrive</span>
-                        </label>
+                    <section className="reservation-panel-section" aria-label="Payment option">
+                      <div className="reservation-payment-options" aria-label="Payment option">
+                        <div className="reservation-payment-option is-selected">
+                          <span className="reservation-payment-option-title">Pay at the restaurant</span>
+                          <span className="text-sm text-slate-500">Cash only</span>
+                        </div>
                       </div>
-                      {isFullPayment && (
-                        <p className="reservation-payment-method">Method: Cash (temporary)</p>
-                      )}
                     </section>
 
                     <section className="reservation-panel-section" aria-label="Reservation rules">
@@ -1644,7 +1485,6 @@ export default function ReservationForm() {
                 <p id="reservation-continue-help" role="status">{continueHelp}</p>
               </div>
               {message && <p className="reservation-checkout-alert mt-4" role="alert">{message}</p>}
-              {paymentNotice && <p className="reservation-payment-notice mt-4" role="status">{paymentNotice}</p>}
               </aside>
       </form>
 
@@ -1684,13 +1524,13 @@ export default function ReservationForm() {
           <div className="reservation-details-dialog-summary rounded-lg p-3 text-sm">
             <p className="font-bold">{reservationType === "unlimited" ? "Unlimited" : "Regular a la carte"}</p>
             <p className="mt-1">Total: {money(totalPrice)}</p>
-            <p className="mt-1">{isFullPayment ? "Pay in full now · Cash (temporary)" : "Pay at the restaurant"}</p>
+            <p className="mt-1">Pay at the restaurant · Cash only</p>
           </div>
           {message && <p className="rounded-md bg-red-50 px-3 py-2 text-sm font-medium text-red-800" role="alert">{message}</p>}
           <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
             <button type="button" className="customer-btn-secondary" onClick={() => setDetailsOpen(false)} disabled={isProcessingPayment}>Back</button>
             <button type="submit" className="customer-btn-primary" disabled={isProcessingPayment || !reservationTimeValid || !acknowledged}>
-              {isProcessingPayment ? (isFullPayment ? "Processing payment..." : "Submitting...") : isFullPayment ? `Pay ${money(totalPrice)} & confirm booking` : "Confirm booking"}
+              {isProcessingPayment ? "Submitting..." : "Confirm booking"}
             </button>
           </div>
         </form>

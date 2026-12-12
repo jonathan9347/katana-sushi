@@ -32,6 +32,8 @@ type PaymentHistoryItem = {
   payment_stage: string;
   method: string;
   amount: number;
+  recorded_by_id?: string | null;
+  note?: string | null;
   reference_number?: string | null;
   cash_received?: number | null;
   change_due?: number | null;
@@ -66,6 +68,10 @@ export type ReservationReceiptData = {
   mobilization_fee?: number | null;
   total_price?: number | null;
   payment_plan?: string | null;
+  payment_plan_percent?: number | null;
+  required_payment_amount?: number | null;
+  amount_due_to_confirm?: number | null;
+  inquiry_status?: string | null;
   downpayment_amount?: number | null;
   net_paid?: number | null;
   remaining_balance?: number | null;
@@ -157,7 +163,7 @@ function formatPaymentMethod(method?: string | null) {
   if (method === "bank_transfer") return "BPI";
   if (method === "gcash") return "GCash";
   if (method === "cash") return "Cash";
-  if (method === "paymongo") return "PayMongo (online)";
+  if (method === "paymongo") return "PayMongo";
   return method ? humanizeEnum(method) : "N/A";
 }
 

@@ -68,7 +68,7 @@ const billPrintedBodySchema = z.object({
 }).superRefine(refineCheckoutHeadcount);
 const checkoutBodySchema = z.object({
   ...checkoutHeadcountFields,
-  paymentMethod: z.enum(["cash", "gcash", "bank_transfer"]),
+  paymentMethod: z.literal("cash"),
   cashReceived: z.coerce.number().nonnegative().optional()
 }).superRefine(refineCheckoutHeadcount);
 const diningOrderItemSchema = z.object({

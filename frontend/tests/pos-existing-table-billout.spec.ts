@@ -288,13 +288,13 @@ test("existing table order can be committed, previewed with Senior/PWD discount,
   requestPhase = "confirm-order";
   await orderBuilder.getByRole("button", { name: "Confirm and print", exact: true }).click();
   const slip = await expectReceiptPrint(page, "Order DO-001");
-  await expect(slip.locator("body")).toContainText("DO-001");
-  await expect(slip.locator("body")).toContainText("TABLE 4");
+  await expect(slip.locator("body")).not.toContainText("DO-001");
+  await expect(slip.locator("body")).toContainText("T4");
   await expect(slip.locator("body")).toContainText("Sushi Set");
   await expect(slip.locator("body")).toContainText("ORDER SLIP");
-  await expect(slip.locator("body")).toContainText("NOT A RECEIPT");
+  await expect(slip.locator("body")).not.toContainText("NOT A RECEIPT");
   await expect(slip.locator("body")).toContainText("Test Cashier");
-  await expect(slip.locator("body")).toContainText("Table total so far");
+  await expect(slip.locator("body")).not.toContainText("Table total so far");
   await expect(slip.locator("body")).not.toContainText(/address|\bTIN\b|official receipt|\binvoice\b/i);
   await finishReceiptPrint(page);
   await expect(page.getByRole("status").filter({ hasText: "Order slip printed" })).toBeVisible();
@@ -320,10 +320,8 @@ test("existing table order can be committed, previewed with Senior/PWD discount,
     expect(checkoutBody).toBeNull();
   });
   const checkout = page.getByRole("dialog", { name: "Checkout Table 4" });
-  const paymentMethods = checkout.getByRole("group", { name: "Bill-out payment method" });
-  await expect(paymentMethods.getByRole("button", { name: "Cash", exact: true })).toBeVisible();
-  await expect(paymentMethods.getByRole("button", { name: "GCash", exact: true })).toBeVisible();
-  await expect(paymentMethods.getByRole("button", { name: "BPI", exact: true })).toBeVisible();
+  await expect(checkout.getByText("GCash", { exact: true })).toHaveCount(0);
+  await expect(checkout.getByText("BPI", { exact: true })).toHaveCount(0);
   await checkout.getByRole("button", { name: "PHP 1,000", exact: true }).click();
   await expect(checkout.getByLabel("Bill-out cash received")).toHaveValue("1000.00");
   await expect(checkout).toContainText("Change: PHP 60.00");
@@ -331,23 +329,23 @@ test("existing table order can be committed, previewed with Senior/PWD discount,
   await checkout.getByLabel("Bill-out cash received").press("Enter");
   await checkoutStarted;
   expect(billSlipText).toContain("BILL SLIP");
-  expect(billSlipText).toContain("NOT A RECEIPT");
-  expect(billSlipText).toContain("TOTAL TO PAY");
+  expect(billSlipText).not.toContain("NOT A RECEIPT");
+  expect(billSlipText).toContain("TOTAL DUE");
   expect(billSlipText).toContain("PHP 940.00");
   expect(billSlipText).not.toContain("Payment:");
   expect(billSlipText).not.toMatch(/address|\bTIN\b|\binvoice\b/i);
-  expect(billSlipText).toContain("This is not an official receipt.");
+  expect(billSlipText).toContain("Not an official receipt.");
   await expect(page.locator('iframe[data-receipt-print-frame="true"]')).toHaveCount(0);
   releaseCheckout();
   const receipt = await expectReceiptPrint(page, "Receipt POS-001");
   await expect(page.getByRole("status").filter({ hasText: "Payment complete, Table 4 is free" })).toBeVisible();
-  await expect(receipt.locator("body")).toContainText("POS-001");
-  await expect(receipt.locator("body")).toContainText("PAID");
+  await expect(receipt.locator("body")).not.toContainText("POS-001");
+  await expect(receipt.locator("body")).not.toContainText("PAID");
   await expect(receipt.locator("body")).toContainText("Thank you");
-  await expect(receipt.locator("body")).toContainText("TOTAL PAID");
+  await expect(receipt.locator("body")).toContainText("TOTAL");
   await expect(receipt.locator("body")).not.toContainText(/address|\bTIN\b|official receipt|\binvoice\b/i);
-  const billSlipTotal = printedAmount(billSlipText, "TOTAL TO PAY");
-  const receiptTotal = printedAmount(await receipt.locator("body").innerText(), "TOTAL PAID");
+  const billSlipTotal = printedAmount(billSlipText, "TOTAL DUE");
+  const receiptTotal = printedAmount(await receipt.locator("body").innerText(), "TOTAL");
   expect(billSlipTotal).toBe(receiptTotal);
   expect(receiptTotal).toBe(940);
   await finishReceiptPrint(page);
@@ -676,7 +674,7 @@ test("bill-out warns when the charged total differs from the printed preview", a
   await cashInput.fill("100");
   await cashInput.press("Enter");
   const receipt = await expectReceiptPrint(page, "Receipt POS-MISMATCH-001");
-  await expect(receipt.locator("body")).toContainText("POS-MISMATCH-001");
+  await expect(receipt.locator("body")).not.toContainText("POS-MISMATCH-001");
   await finishReceiptPrint(page);
   expect(checkoutCalls).toBe(1);
   await expect(page.getByText("Bill slip total PHP 100.00 differs from charged total PHP 99.00")).toBeVisible();
@@ -1337,7 +1335,8 @@ test("Unlimited rounds keep the timer explicit and print a per-round bill breakd
   await builder.getByRole("button", { name: /Included Roll/ }).click();
   await builder.getByRole("button", { name: "Confirm and print", exact: true }).click();
   const secondSlip = await expectReceiptPrint(page, "Order DO-ROUND-2");
-  await expect(secondSlip.locator("body")).toContainText("ROUND");
+  await expect(secondSlip.locator("body")).toContainText("Rnd 2");
+  await expect(secondSlip.locator("body")).not.toContainText("DO-ROUND-2");
   await finishReceiptPrint(page);
   expect(confirmationBodies[1].unlimitedRoundId).toBe("round-2");
   expect(unlimitedSession?.rounds).toEqual(expect.arrayContaining([
@@ -1397,11 +1396,13 @@ test("Unlimited rounds keep the timer explicit and print a per-round bill breakd
   await billDialog.getByRole("button", { name: "Print Bill", exact: true }).click();
   const printedBill = await expectReceiptPrint(page, "Bill slip, table 4");
   const printedBillText = await printedBill.locator("body").innerText();
-  expect(printedBillText).toContain("5x\nUnlimited round 1 @ PHP 1,500.00");
+  expect(printedBillText).toMatch(/5x\s+Unli rnd 1 @1,500/);
+  expect(printedBillText).toContain("7,500.00");
   expect(printedBillText).not.toContain("Unlimited round 2");
-  expect(printedBillText).toContain("2x\nUnlimited round 3 @ PHP 1,500.00");
-  expect(printedBillText).toContain("Subtotal");
-  expect(printedBillText).toContain("TOTAL TO PAY");
+  expect(printedBillText).toMatch(/2x\s+Unli rnd 3 @1,500/);
+  expect(printedBillText).toContain("3,000.00");
+  expect(printedBillText).toContain("Sub");
+  expect(printedBillText).toContain("TOTAL DUE");
   await finishReceiptPrint(page);
 
   const checkoutDialog = page.getByRole("dialog", { name: "Checkout Table 4" });
@@ -1654,7 +1655,7 @@ test("one table cart keeps regular a-la-carte and Unlimited items together with 
 
   await page.getByRole("button", { name: "Confirm and print", exact: true }).click();
   const slip = await expectReceiptPrint(page, "Order DO-MIXED-001");
-  await expect(slip.locator("body")).toContainText("DO-MIXED-001");
+  await expect(slip.locator("body")).not.toContainText("DO-MIXED-001");
   await finishReceiptPrint(page);
   expect(confirmationBodies).toHaveLength(1);
   expect(confirmationBodies[0]).toMatchObject({

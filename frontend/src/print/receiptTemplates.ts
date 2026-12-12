@@ -3,7 +3,7 @@ import type { ReservationReceiptData } from "../components/ui/ReservationReceipt
 import type { CommittedDiningOrder } from "../pages/staff/pos/DiningService";
 import type { KitchenStation } from "../lib/kitchenStation";
 import { getPrintProfile, USE_DRAWN_LOGO, type PrintProfile } from "./printConfig";
-import { formatCurrency, formatDate, formatDateTime, formatPaymentMethod, humanizeEnum, shortRef } from "./receiptFormatters";
+import { formatCurrency, formatDate, formatDateTime, formatLineAmount, formatPaymentMethod, humanizeEnum, shortRef } from "./receiptFormatters";
 import { RECEIPT_LOGO_DATA_URL } from "./receiptLogo";
 
 type ReceiptItem = {
@@ -19,6 +19,7 @@ type PaidReceiptData = {
   customer_name?: string | null;
   created_at: string;
   payment_method: string;
+  transaction_type?: string;
   subtotal: number;
   tax: number;
   discount_amount?: number | null;
@@ -70,17 +71,17 @@ function valueText(value: unknown) {
   return value === null || value === undefined ? "" : String(value).trim();
 }
 
-function logo(profile: PrintProfile) {
+function logo(profile: PrintProfile, withFallback = true) {
   if (USE_DRAWN_LOGO) {
     // This simplified drawing is a placeholder, not the official Katana Sushi logo.
     return `<svg class="logo" viewBox="0 0 220 96" role="img" aria-label="Katana Sushi logo"><path d="M10 12l70 54" stroke="#000" stroke-width="3" stroke-linecap="round"/><path d="M6 8l10 8" stroke="#000" stroke-width="5" stroke-linecap="round"/><path d="M146 6l-18 62M170 20l-34 40" stroke="#000" stroke-width="2.5" stroke-linecap="round"/><text x="52" y="54" font-family="Arial Black,Impact,sans-serif" font-weight="900" font-size="34" fill="#000" letter-spacing="1">KATANA</text><text x="84" y="76" font-family="Arial Black,Impact,sans-serif" font-weight="900" font-size="17" fill="#000" letter-spacing="2">SUSHI</text></svg>`;
   }
 
-  return `<div class="logo-wrap"><img class="receipt-logo" src="${RECEIPT_LOGO_DATA_URL}" width="${profile.logoWidthPx}" alt="Katana Sushi"><span class="receipt-logo-fallback">KATANA SUSHI</span></div>`;
+  return `<div class="logo-wrap"><img class="receipt-logo" src="${RECEIPT_LOGO_DATA_URL}" width="${profile.logoWidthPx}" alt="Katana Sushi">${withFallback ? `<span class="receipt-logo-fallback">KATANA SUSHI</span>` : ""}</div>`;
 }
 
-function header(title: string, withLogo: boolean, profile: PrintProfile, titleClass = "receipt-title") {
-  return `<header class="receipt-header">${withLogo ? `${logo(profile)}<div class="brand-name">KATANA SUSHI</div>` : ""}<h1 class="${titleClass}">${escapeHtml(title)}</h1></header>`;
+function header(title: string, withLogo: boolean, profile: PrintProfile, titleClass = "receipt-title", withBrandName = withLogo) {
+  return `<header class="receipt-header">${withLogo ? `${logo(profile, withBrandName)}${withBrandName ? `<div class="brand-name">KATANA SUSHI</div>` : ""}` : ""}<h1 class="${titleClass}">${escapeHtml(title)}</h1></header>`;
 }
 
 function inverseBlock(value: string, className = "") {
@@ -107,15 +108,59 @@ function row(label: string, value: unknown, strong = false, amount = false) {
   return `<div class="receipt-row${strong ? " strong" : ""}"><span class="row-label">${escapeHtml(label)}</span><span class="row-value${amount ? " amount" : ""}">${escapeHtml(text)}</span></div>`;
 }
 
-function itemRow(quantity: number, name: string, amount: number | string, note?: string | null) {
+function itemRow(
+  quantity: number,
+  name: string,
+  amount?: number | string | null,
+  note?: string | null,
+  className = ""
+) {
   const itemName = valueText(name);
   if (!itemName) return "";
   const noteText = valueText(note);
-  return `<div class="item-row"><strong class="item-quantity">${escapeHtml(quantity)}x</strong><span class="item-name">${escapeHtml(itemName)}${noteText ? `<small class="item-note">${escapeHtml(noteText)}</small>` : ""}</span><strong class="item-amount">${escapeHtml(formatCurrency(Number(amount)))}</strong></div>`;
+  return `<div class="item-row ${escapeHtml(className)}"><div class="item-copy"><strong class="item-quantity">${escapeHtml(quantity)}x&nbsp;</strong><span class="item-name">${escapeHtml(itemName)}${noteText ? `<small class="item-note">${escapeHtml(noteText)}</small>` : ""}</span></div>${amount == null ? "" : `<strong class="item-amount">${escapeHtml(formatLineAmount(Number(amount)))}</strong>`}</div>`;
 }
 
 function totalBlock(label: string, amount: number | string) {
   return `<div class="total-block"><strong class="total-label">${escapeHtml(label)}</strong><strong class="total-amount">${escapeHtml(formatCurrency(Number(amount)))}</strong></div>`;
+}
+
+function detailsLine(date: string, place?: string, customer?: string | null) {
+  const placeText = valueText(place);
+  const customerText = customerDisplay(customer);
+  return `<div class="print-details"><span class="details-date">${escapeHtml(date)}</span>${placeText ? `<strong class="details-place">· ${escapeHtml(placeText)}</strong>` : ""}${customerText ? `<span class="details-customer">· ${escapeHtml(customerText)}</span>` : ""}</div>`;
+}
+
+function customerDisplay(value: unknown) {
+  const customer = valueText(value);
+  if (!customer) return "";
+  return /^\d+$/.test(customer) ? `No. ${customer}` : customer;
+}
+
+function tableIndicator(tableNumber: number | null | undefined, tableNumbers?: number[]) {
+  const group = tableNumbers?.length ? [...tableNumbers].sort((a, b) => a - b) : [];
+  if (group.length > 1) return `T${group[0]}+${group.slice(1).join("+")}`;
+  if (tableNumber == null) return "";
+  return `T${tableNumber}`;
+}
+
+function dateDetails(value: string | Date | null | undefined) {
+  return formatDateTime(value)
+    .replace(/, \d{4} · /, ", ")
+    .replace(" · ", ", ");
+}
+
+function lineAmount(value: number) {
+  return formatLineAmount(value);
+}
+
+function unitAmount(value: number) {
+  if (!Number.isFinite(value)) return "";
+  return new Intl.NumberFormat("en-PH", { maximumFractionDigits: 2 }).format(value);
+}
+
+function shortenUnlimitedLabel(value: string) {
+  return value.replace(/\bUnlimited\b/gi, "Unli").replace(/\bround\b/gi, "rnd");
 }
 
 function feedSpace() {
@@ -168,47 +213,39 @@ export function renderOrderSlip(
   options: TemplateOptions & {
     cashierName?: string;
     tableTotal?: number | null;
+    tableNumbers?: number[];
     orderType?: string;
     customerName?: string | null;
     pickupTime?: string | null;
     paymentNote?: string | null;
-    stationTitle?: string;
-    slipNumber?: number;
-    slipCount?: number;
+    stationWord?: string;
     roundNumber?: number | null;
     guestsAdded?: number | null;
     isReprint?: boolean;
   } = {}
 ) {
   const profile = options.profile ?? getPrintProfile();
-  const tableOrType = order.table_number_snapshot === null
-    ? valueText(options.orderType) || "TAKEOUT"
-    : `TABLE ${order.table_number_snapshot}`;
+  const place = order.table_number_snapshot === null
+    ? (/pickup/i.test(valueText(options.orderType)) ? "Pickup" : "Takeout")
+    : tableIndicator(order.table_number_snapshot, options.tableNumbers);
+  const station = valueText(options.stationWord);
+  const cashier = valueText(options.cashierName) || "Cashier";
+  const pickupTime = valueText(options.pickupTime);
+  const customer = customerDisplay(options.customerName ?? order.customer_name);
   const items = order.items.map((item) =>
-    itemRow(item.quantity, item.name_snapshot, item.total_price, item.notes)
+    itemRow(item.quantity, item.name_snapshot, null, item.notes, "order-item-row")
   ).join("");
-  const orderTotal = order.items.reduce((sum, item) => sum + Number(item.total_price), 0);
 
   return `${header("ORDER SLIP", false, profile, "receipt-title order-title")}
-    ${options.stationTitle ? `<h1 class="kitchen-station-title">${escapeHtml(options.stationTitle)}</h1>` : ""}
-    ${options.slipNumber && options.slipCount ? `<p class="slip-pair">${options.slipNumber} OF ${options.slipCount}</p>` : ""}
-    <div class="not-a-receipt">NOT A RECEIPT</div>
-    ${inverseBlock(tableOrType, "table-block")}
     ${options.isReprint ? `<p class="reprint-label">REPRINT</p>` : ""}
-    ${labelValue("ORDER NO.", order.order_number)}
-    ${labelValue("DATE", formatDateTime(order.created_at))}
-    ${labelValue("CASHIER", options.cashierName ?? "Cashier")}
-    ${labelValue("CUSTOMER", options.customerName ?? order.customer_name)}
-    ${options.pickupTime ? `<div class="pickup-time-block"><span>PICKUP TIME</span><strong>${escapeHtml(options.pickupTime)}</strong></div>` : ""}
-    ${options.paymentNote ? labelValue("PAYMENT", options.paymentNote) : ""}
-    ${options.roundNumber == null ? "" : labelValue("ROUND", options.roundNumber)}
-    ${options.guestsAdded == null || options.guestsAdded <= 0 ? "" : labelValue("GUESTS ADDED", `+${options.guestsAdded} guests`)}
+    <div class="order-details">
+      <div class="details-date-line"><span class="details-date">${escapeHtml(dateDetails(order.created_at))}</span>${customer ? `<span class="details-customer"> · ${escapeHtml(customer)}</span>` : ""}</div>
+      <div class="details-line"><strong>${escapeHtml(place)}</strong>${station ? `<span> · ${escapeHtml(station)}</span>` : ""}<span> · ${escapeHtml(cashier)}</span>${pickupTime ? `<span> · ${escapeHtml(pickupTime)}</span>` : ""}</div>
+    </div>
+    ${options.paymentNote ? `<p class="order-payment-note">${escapeHtml(options.paymentNote)}</p>` : ""}
+    ${options.roundNumber == null && (options.guestsAdded == null || options.guestsAdded <= 0) ? "" : `<p class="round-info">${options.roundNumber == null ? "" : `Rnd ${escapeHtml(options.roundNumber)}`}${options.roundNumber != null && options.guestsAdded != null && options.guestsAdded > 0 ? ", " : ""}${options.guestsAdded == null || options.guestsAdded <= 0 ? "" : `+${escapeHtml(options.guestsAdded)} guests`}</p>`}
     ${divider(true)}
-    ${section("ITEMS", `${items}${divider()}`)}
-    ${row("Station subtotal", formatCurrency(orderTotal), false, true)}
-    ${order.table_number_snapshot === null ? "" : row("Table total so far", options.tableTotal == null ? "Unavailable" : formatCurrency(options.tableTotal), true, true)}
-    ${divider(true)}
-    <p class="receipt-thanks">End of order slip</p>
+    ${section("ITEMS", items)}
     ${feedSpace()}`;
 }
 
@@ -217,6 +254,7 @@ export function renderOrderSlipPages(
   options: TemplateOptions & {
     cashierName?: string;
     tableTotal?: number | null;
+    tableNumbers?: number[];
     orderType?: string;
     customerName?: string | null;
     pickupTime?: string | null;
@@ -227,9 +265,9 @@ export function renderOrderSlipPages(
   } = {}
 ) {
   const groups: Array<{ station: KitchenStation | null; title: string; items: CommittedDiningOrder["items"] }> = [
-    { station: "hot", title: "HOT KITCHEN", items: [] },
-    { station: "roll", title: "ROLL KITCHEN", items: [] },
-    { station: null, title: "NO STATION SET", items: [] }
+    { station: "hot", title: "Hot", items: [] },
+    { station: "roll", title: "Roll", items: [] },
+    { station: null, title: "Unassigned", items: [] }
   ];
 
   for (const item of order.items) {
@@ -241,62 +279,57 @@ export function renderOrderSlipPages(
   const slips = groups.filter((group) => group.items.length > 0);
   return {
     unassignedItemCount: groups[2].items.length,
-    pages: slips.map((group, index) => renderOrderSlip({
+    pages: slips.map((group) => renderOrderSlip({
       ...order,
       items: group.items
     }, {
       ...options,
-      stationTitle: group.title,
-      slipNumber: index + 1,
-      slipCount: slips.length
+      stationWord: group.title
     }))
   };
 }
 
-export function renderBillSlip(preview: BillSlipData, options: TemplateOptions = {}) {
+export function renderBillSlip(preview: BillSlipData, options: TemplateOptions & { tableNumbers?: number[] } = {}) {
   const profile = options.profile ?? getPrintProfile();
   const unlimitedLines = preview.unlimited_lines.filter((item) =>
     Number.isFinite(item.quantity) && item.quantity > 0
   );
   const groups = [
     preview.a_la_carte_lines.length > 0
-      ? section("A LA CARTE ITEMS", `${preview.a_la_carte_lines.map((item) => itemRow(item.quantity, item.name, item.total_price)).join("")}${row("A la carte subtotal", formatCurrency(preview.a_la_carte_lines.reduce((sum, item) => sum + Number(item.total_price), 0)), false, true)}`)
+      ? section("A LA CARTE ITEMS", `${preview.a_la_carte_lines.map((item) => itemRow(item.quantity, item.name, item.total_price)).join("")}${row("A la carte sub", lineAmount(preview.a_la_carte_lines.reduce((sum, item) => sum + Number(item.total_price), 0)), false, true)}`)
       : "",
     preview.unlimited_order_lines.length > 0
       ? section("ADD-ONS", preview.unlimited_order_lines.map((item) => itemRow(item.quantity, item.name, item.total_price)).join(""))
       : "",
     unlimitedLines.length > 0
-      ? section("UNLIMITED", `${unlimitedLines.map((item) => itemRow(item.quantity, `${item.name} @ ${formatCurrency(item.unit_price)}`, item.total_price)).join("")}${row("Unlimited subtotal", formatCurrency(preview.unlimited_amount), false, true)}`)
+      ? section("UNLI", `${unlimitedLines.map((item) => itemRow(item.quantity, `${shortenUnlimitedLabel(item.name)} @${unitAmount(item.unit_price)}`, item.total_price)).join("")}${row("Unli sub", lineAmount(preview.unlimited_amount), false, true)}`)
       : "",
     preview.leftover_lines.length > 0
       ? section("LEFTOVER FEES", preview.leftover_lines.map((item) => itemRow(item.quantity, item.name, item.total)).join(""))
       : ""
   ].join("");
   const discount = preview.discount_amount > 0 && preview.discounted_guest_count > 0
-    ? row(`Senior/PWD (${preview.discounted_guest_count} guests)`, `-${formatCurrency(preview.discount_amount)}`)
+    ? row(`Senior/PWD (${preview.discounted_guest_count} guests)`, `-${lineAmount(preview.discount_amount)}`, false, true)
     : "";
-  const date = formatDateTime(options.printedAt ?? new Date());
+  const date = dateDetails(options.printedAt ?? new Date());
 
-  return `${header("BILL SLIP", true, profile, "receipt-title order-title")}
-    <div class="not-a-receipt">NOT A RECEIPT</div>
-    ${labelValue("TABLE", preview.table_number)}
-    ${labelValue("PRINTED", date)}
+  return `${header("BILL SLIP", true, profile, "receipt-title order-title", false)}
+    ${detailsLine(date, tableIndicator(preview.table_number, options.tableNumbers))}
     ${divider(true)}
     ${groups}
     ${divider()}
-    ${row("Subtotal", formatCurrency(preview.subtotal), false, true)}
+    ${row("Sub", lineAmount(preview.subtotal), false, true)}
     ${discount}
     ${divider(true)}
-    ${totalBlock("TOTAL TO PAY", preview.total)}
+    ${totalBlock("TOTAL DUE", preview.total)}
     ${divider(true)}
-    <p class="receipt-thanks">This is not an official receipt.</p>
-    <p class="receipt-thanks">Ask for your paid receipt after payment.</p>
+    <div class="bill-note"><p>Not an official receipt.</p><p>Ask for your paid receipt after payment.</p></div>
     ${feedSpace()}`;
 }
 
 export function renderPaidReceipt(
   transaction: PaidReceiptData,
-  options: TemplateOptions & { footer?: string } = {}
+  options: TemplateOptions & { footer?: string; place?: string; tableNumbers?: number[] } = {}
 ) {
   const profile = options.profile ?? getPrintProfile();
   const items = transaction.items.map((item) =>
@@ -308,6 +341,9 @@ export function renderPaidReceipt(
     itemRow(charge.quantity, charge.name_snapshot, charge.total_price, charge.notes)
   ).join("");
   const tableNumber = transaction.table_number_snapshot ?? transaction.dining_session?.table?.table_number;
+  const place = valueText(options.place) || tableIndicator(tableNumber, options.tableNumbers)
+    || (transaction.transaction_type?.toLowerCase() === "pickup" ? "Pickup"
+      : transaction.transaction_type?.toLowerCase() === "takeout" ? "Takeout" : "");
   const isCash = transaction.payment_method.toLowerCase() === "cash";
   const defaultFooter = "Thank you for dining with us!";
   const customFooter = valueText(options.footer);
@@ -317,26 +353,21 @@ export function renderPaidReceipt(
     ? `Senior/PWD discount (${transaction.discount_guest_count} of ${transaction.guest_count} guests)`
     : "Senior/PWD discount";
 
-  return `${header("RECEIPT", true, profile)}
-    ${inverseBlock("PAID", "paid-block")}
-    ${labelValue("RECEIPT NO.", transaction.transaction_number)}
-    ${labelValue("DATE", formatDateTime(transaction.created_at))}
-    ${transaction.customer_name ? labelValue("CUSTOMER", transaction.customer_name) : ""}
-    ${tableNumber == null ? "" : labelValue("TABLE", tableNumber)}
+  return `${header("RECEIPT", true, profile, "receipt-title", false)}
+    ${detailsLine(dateDetails(transaction.created_at), place, transaction.customer_name)}
     ${divider(true)}
     ${section("ITEMS", `${items}${charges}${divider()}`)}
-    ${row("Subtotal", formatCurrency(transaction.subtotal), false, true)}
-    ${transaction.tax > 0 ? row("Tax", formatCurrency(transaction.tax), false, true) : ""}
-    ${discountAmount > 0 ? row(discountDescription, `-${formatCurrency(discountAmount)}`, false, true) : ""}
+    ${row("Sub", lineAmount(transaction.subtotal), false, true)}
+    ${transaction.tax > 0 ? row("Tax", lineAmount(transaction.tax), false, true) : ""}
+    ${discountAmount > 0 ? row(discountDescription, `-${lineAmount(discountAmount)}`, false, true) : ""}
     ${divider(true)}
-    ${totalBlock("TOTAL PAID", transaction.total)}
+    ${totalBlock("TOTAL", transaction.total)}
     ${divider()}
-    ${row("Payment", formatPaymentMethod(transaction.payment_method, true))}
-    ${isCash ? row("Amount received", formatCurrency(Number(transaction.cash_received ?? transaction.total)), false, true) : ""}
-    ${isCash ? row("Change", formatCurrency(Number(transaction.change_due ?? 0)), true, true) : ""}
+    ${row("Pay", formatPaymentMethod(transaction.payment_method, true))}
+    ${isCash ? row("Rcvd", lineAmount(Number(transaction.cash_received ?? transaction.total)), false, true) : ""}
+    ${isCash ? row("Chg", lineAmount(Number(transaction.change_due ?? 0)), true, true) : ""}
     ${divider(true)}
-    <p class="receipt-thanks strong-thanks">Thank you for dining with us!</p>
-    <p class="receipt-thanks">Please come again.</p>
+    <div class="receipt-footer"><p class="strong-thanks">Thank you for dining with us!</p><p>Please come again.</p></div>
     ${footer}
     ${feedSpace()}`;
 }

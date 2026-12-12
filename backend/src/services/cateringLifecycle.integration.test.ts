@@ -38,7 +38,6 @@ const createdReservationReferences: string[] = [];
 const createdMaterialIds: string[] = [];
 const createdPackageIds: string[] = [];
 const createdProductIds: string[] = [];
-const createdPaymentIntentReferences: string[] = [];
 
 function nextFixtureId() {
   fixtureSequence += 1;
@@ -196,7 +195,11 @@ async function createSushiPackageFixture(stockQuantity: bigint) {
   return { fixtureId, material, product: products[0], stationPackage };
 }
 
-async function createPendingSushiReservation(packageId: string, fixtureId: string) {
+async function createPendingSushiReservation(
+  packageId: string,
+  fixtureId: string,
+  paymentPlan: "downpayment" | "full_payment" = "downpayment"
+) {
   const reservationId = `CAT-${fixtureId}`;
   createdReservationReferences.push(reservationId);
   return prisma.cateringReservation.create({
@@ -212,7 +215,12 @@ async function createPendingSushiReservation(packageId: string, fixtureId: strin
       package_snapshot: [{ packageId, stationType: "sushi_station", quantity: 2 }],
       package_total: 100,
       total_price: 100,
-      payment_plan: "pay_at_venue",
+      payment_plan: paymentPlan,
+      downpayment_percent: paymentPlan === "full_payment" ? 100 : 50,
+      downpayment_amount: 0,
+      downpayment_status: "pending",
+      remaining_balance: 100,
+      final_payment_status: "pending",
       status: "pending_approval"
     }
   });
@@ -227,31 +235,6 @@ function manilaDateAfter(days: number) {
   }).format(new Date()).split("-").map(Number);
   const date = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2] + days));
   return date.toISOString().slice(0, 10);
-}
-
-async function createVerifiedPaymentIntent(input: {
-  reservationId: string;
-  amount: number;
-  purpose: "downpayment" | "full_payment";
-}) {
-  const fixtureId = nextFixtureId();
-  const referenceId = `catering-lifecycle-payment-${fixtureId}`;
-  createdPaymentIntentReferences.push(referenceId);
-  await prisma.paymentIntent.create({
-    data: {
-      reference_id: referenceId,
-      booking_id: input.reservationId,
-      purpose: input.purpose,
-      idempotency_key: referenceId,
-      amount: input.amount,
-      payment_method: "gcash",
-      reservation_type: "catering",
-      status: "succeeded",
-      transaction_id: `txn-${fixtureId}`,
-      paid_at: new Date()
-    }
-  });
-  return `txn-${fixtureId}`;
 }
 
 before(async () => {
@@ -303,11 +286,6 @@ after(async () => {
       await prisma.cateringInquiry.deleteMany({ where: { id: { in: inquiryIds } } });
     }
   }
-  if (createdPaymentIntentReferences.length > 0) {
-    await prisma.paymentIntent.deleteMany({
-      where: { reference_id: { in: createdPaymentIntentReferences } }
-    });
-  }
   if (createdPackageIds.length > 0) {
     await prisma.cateringPackage.deleteMany({
       where: { id: { in: createdPackageIds } }
@@ -328,22 +306,17 @@ after(async () => {
   await prisma.$disconnect();
 });
 
-test("catering booking verifies 50% downpayments and 100% full payments", async () => {
+test("catering booking records the selected 50% or 100% plan without collecting payment", async () => {
   const packageId = "pkg_whole_tuna";
   const eventDate = manilaDateAfter(2);
 
   for (const plan of [
-    { paymentPlan: "downpayment" as const, purpose: "downpayment" as const, amount: 12000, remaining: 12000 },
-    { paymentPlan: "full_payment" as const, purpose: "full_payment" as const, amount: 24000, remaining: 0 }
+    { paymentPlan: "downpayment" as const, percent: 50 },
+    { paymentPlan: "full_payment" as const, percent: 100 }
   ]) {
     const fixtureId = nextFixtureId();
     const reservationId = `CAT-${fixtureId}`;
     createdReservationReferences.push(reservationId);
-    const transactionId = await createVerifiedPaymentIntent({
-      reservationId,
-      amount: plan.amount,
-      purpose: plan.purpose
-    });
     const response = await request("/api/catering/reservations", {
       method: "POST",
       authorized: false,
@@ -359,24 +332,25 @@ test("catering booking verifies 50% downpayments and 100% full payments", async 
         package_ids: [packageId],
         package_quantities: { [packageId]: 20 },
         payment_plan: plan.paymentPlan,
-        payment_method: "gcash",
-        payment_transaction_id: transactionId,
         reservation_id: reservationId
       }
     });
     assert.equal(response.status, 201, await response.clone().text());
 
-    const [reservation, payment] = await Promise.all([
+    const [reservation, payments, responseBody] = await Promise.all([
       prisma.cateringReservation.findUniqueOrThrow({ where: { reservation_id: reservationId } }),
-      prisma.reservationPayment.findFirstOrThrow({
-        where: { catering_reservation: { reservation_id: reservationId } }
-      })
+      prisma.reservationPayment.count({ where: { catering_reservation: { reservation_id: reservationId } } }),
+      response.json()
     ]);
-    assert.equal(Number(reservation.downpayment_amount), plan.amount);
-    assert.equal(Number(reservation.remaining_balance), plan.remaining);
-    assert.equal(reservation.full_payment_paid, plan.remaining === 0);
-    assert.equal(payment.payment_stage, plan.purpose);
-    assert.equal(Number(payment.amount), plan.amount);
+    assert.equal(reservation.status, "pending_approval");
+    assert.equal(reservation.payment_plan, plan.paymentPlan);
+    assert.equal(reservation.downpayment_percent, plan.percent);
+    assert.equal(Number(reservation.downpayment_amount), 0);
+    assert.equal(Number(reservation.remaining_balance), Number(reservation.total_price));
+    assert.equal(reservation.full_payment_paid, false);
+    assert.equal(payments, 0);
+    assert.equal(responseBody.paid_amount, 0);
+    assert.equal(responseBody.required_payment_amount, Number((Number(reservation.total_price) * plan.percent / 100).toFixed(2)));
   }
 });
 
@@ -394,22 +368,16 @@ test("customers can create repeated catering bookings for the same event details
     package_id: "pkg_whole_tuna",
     package_ids: ["pkg_whole_tuna"],
     package_quantities: { pkg_whole_tuna: 20 },
-    payment_plan: "downpayment" as const,
-    payment_method: "gcash" as const
+    payment_plan: "downpayment" as const
   };
 
   const bookingIds = [`CAT-${fixtureId}-first`, `CAT-${fixtureId}-second`];
   const responses = await Promise.all(bookingIds.map(async (reservationId) => {
     createdReservationReferences.push(reservationId);
-    const paymentTransactionId = await createVerifiedPaymentIntent({
-      reservationId,
-      amount: 12000,
-      purpose: "downpayment"
-    });
     return request("/api/catering/reservations", {
       method: "POST",
       authorized: false,
-      body: { ...customer, reservation_id: reservationId, payment_transaction_id: paymentTransactionId }
+      body: { ...customer, reservation_id: reservationId }
     });
   }));
 
@@ -419,44 +387,221 @@ test("customers can create repeated catering bookings for the same event details
   ));
 });
 
-test("cancelling before preparation releases locks without consuming stock", async () => {
-  const reservation = await createReservation({ status: "confirmed"   });
+test("50% and 100% plans stay pending until cumulative manual payments reach their threshold", async () => {
+  for (const plan of [
+    { paymentPlan: "downpayment" as const, percent: 50, firstPayment: 20 },
+    { paymentPlan: "full_payment" as const, percent: 100, firstPayment: 40 }
+  ]) {
+    const fixture = await createSushiPackageFixture(1000n);
+    const reservation = await createPendingSushiReservation(
+      fixture.stationPackage.id,
+      `${fixture.fixtureId}-reservation`,
+      plan.paymentPlan
+    );
+    const review = await request(`/api/staff/catering/reservations/${reservation.id}/approve`, {
+      body: { mobilization_fee: 0 }
+    });
+    assert.equal(review.status, 200, await review.clone().text());
 
-  test("concurrent catering approvals do not oversell and failed approval rolls back", async () => {
-    const fixture = await createSushiPackageFixture(6n);
-    const reservations = await Promise.all([
-      createPendingSushiReservation(fixture.stationPackage.id, `${fixture.fixtureId}-first`),
-      createPendingSushiReservation(fixture.stationPackage.id, `${fixture.fixtureId}-second`)
-    ]);
-    const approvalResponses = await Promise.all(reservations.map((reservation) =>
-      request(`/api/staff/catering/reservations/${reservation.id}/approve`, {
-        body: { mobilization_fee: 0 }
-      })
-    ));
-    assert.deepEqual(approvalResponses.map((response) => response.status).sort(), [200, 409]);
+    const first = await request(`/api/staff/catering/reservations/${reservation.id}/record-payment`, {
+      method: "POST",
+      body: { amount: plan.firstPayment, idempotency_key: `${fixture.fixtureId}-partial-payment-key` }
+    });
+    assert.equal(first.status, 200, await first.clone().text());
+    const partialResult = await first.json() as { reservation: { status: string; net_paid: number } };
+    assert.equal(partialResult.reservation.status, "pending_approval");
+    assert.equal(partialResult.reservation.net_paid, plan.firstPayment);
 
-    const [updatedReservations, locks, reservedMovements] = await Promise.all([
-      prisma.cateringReservation.findMany({
-        where: { id: { in: reservations.map((reservation) => reservation.id) } },
-        orderBy: { reservation_id: "asc" },
-        select: { id: true, status: true }
-      }),
-      prisma.cateringIngredientLock.findMany({
-        where: { catering_reservation_id: { in: reservations.map((reservation) => reservation.id) } }
-      }),
-      prisma.inventoryMovement.count({
+    const requiredAmount = 100 * plan.percent / 100;
+    const final = await request(`/api/staff/catering/reservations/${reservation.id}/record-payment`, {
+      method: "POST",
+      body: {
+        amount: requiredAmount - plan.firstPayment,
+        idempotency_key: `${fixture.fixtureId}-threshold-payment-key`
+      }
+    });
+    assert.equal(final.status, 200, await final.clone().text());
+    const finalResult = await final.json() as {
+      reservation: { status: string; net_paid: number; remaining_balance: number; required_payment_amount: number };
+    };
+    assert.equal(finalResult.reservation.status, "confirmed");
+    assert.equal(finalResult.reservation.net_paid, requiredAmount);
+    assert.equal(finalResult.reservation.remaining_balance, 100 - requiredAmount);
+    assert.equal(finalResult.reservation.required_payment_amount, requiredAmount);
+    assert.equal(
+      await prisma.cateringIngredientLock.count({ where: { catering_reservation_id: reservation.id } }) > 0,
+      true
+    );
+    assert.equal(
+      await prisma.reservationActivity.count({
         where: {
-          raw_material_id: fixture.material.id,
-          source_type: "catering",
-          action: "Reserved"
+          catering_reservation_id: reservation.id,
+          event_type: { in: ["catering.reviewed", "catering.payment_recorded", "catering.confirmed"] }
         }
-      })
-    ]);
-    assert.deepEqual(updatedReservations.map((reservation) => reservation.status).sort(), ["confirmed", "pending_approval"]);
-    assert.equal(locks.length, 1);
-    assert.equal(Number(locks[0].reserved_quantity), 4);
-    assert.equal(reservedMovements, 1);
+      }),
+      4
+    );
+  }
+});
+
+test("manual catering payments reject overpayment and idempotent retries create one row", async () => {
+  const fixture = await createSushiPackageFixture(1000n);
+  const reservation = await createPendingSushiReservation(fixture.stationPackage.id, `${fixture.fixtureId}-reservation`);
+  const review = await request(`/api/staff/catering/reservations/${reservation.id}/approve`, {
+    body: { mobilization_fee: 0 }
   });
+  assert.equal(review.status, 200, await review.clone().text());
+
+  const overpayment = await request(`/api/staff/catering/reservations/${reservation.id}/record-payment`, {
+    method: "POST",
+    body: { amount: 100.01, idempotency_key: `${fixture.fixtureId}-overpayment-key` }
+  });
+  assert.equal(overpayment.status, 400);
+  assert.match((await overpayment.json()).message, /remaining balance of PHP 100\.00/);
+  const fractionalOverpayment = await request(`/api/staff/catering/reservations/${reservation.id}/record-payment`, {
+    method: "POST",
+    body: { amount: 100.001, idempotency_key: `${fixture.fixtureId}-fractional-overpayment-key` }
+  });
+  assert.equal(fractionalOverpayment.status, 400);
+
+  const requestBody = {
+    amount: 25,
+    idempotency_key: `${fixture.fixtureId}-retry-payment-key`,
+    note: "Cash received at the office"
+  };
+  const first = await request(`/api/staff/catering/reservations/${reservation.id}/record-payment`, {
+    method: "POST",
+    body: requestBody
+  });
+  const retry = await request(`/api/staff/catering/reservations/${reservation.id}/record-payment`, {
+    method: "POST",
+    body: requestBody
+  });
+  assert.equal(first.status, 200, await first.clone().text());
+  assert.equal(retry.status, 200, await retry.clone().text());
+  assert.equal(
+    await prisma.reservationPayment.count({
+      where: { catering_reservation_id: reservation.id, idempotency_key: requestBody.idempotency_key }
+    }),
+    1
+  );
+  const reusedKey = await request(`/api/staff/catering/reservations/${reservation.id}/record-payment`, {
+    method: "POST",
+    body: { ...requestBody, amount: 20 }
+  });
+  assert.equal(reusedKey.status, 409);
+});
+
+test("catering cannot start before confirmation and legacy approved bookings require the plan threshold", async () => {
+  const pending = await createReservation({ status: "pending_approval", totalPrice: 100 });
+  const unconfirmedStart = await request(`/api/staff/catering/reservations/${pending.id}/start-event`);
+  assert.equal(unconfirmedStart.status, 409);
+  assert.match((await unconfirmedStart.json()).message, /confirmed/i);
+
+  const legacyApproved = await createReservation({
+    status: "approved",
+    paidAmount: 20,
+    totalPrice: 100
+  });
+  const { material } = await createMaterialLock(legacyApproved.id);
+  const underpaidStart = await request(`/api/staff/catering/reservations/${legacyApproved.id}/start-event`);
+  assert.equal(underpaidStart.status, 409);
+  assert.match((await underpaidStart.json()).message, /PHP 30\.00 more/);
+  assert.equal(
+    Number((await prisma.rawMaterial.findUniqueOrThrow({ where: { id: material.id } })).current_stock),
+    20
+  );
+
+  const legacyPaid = await createReservation({
+    status: "approved",
+    paidAmount: 50,
+    totalPrice: 100
+  });
+  await createMaterialLock(legacyPaid.id);
+  const legacyStart = await request(`/api/staff/catering/reservations/${legacyPaid.id}/start-event`);
+  assert.equal(legacyStart.status, 200, await legacyStart.clone().text());
+  assert.equal(
+    (await prisma.cateringReservation.findUniqueOrThrow({ where: { id: legacyPaid.id } })).status,
+    "in_progress"
+  );
+});
+
+test("catering completion reports the balance due and succeeds after it is recorded", async () => {
+  const reservation = await createReservation({
+    status: "confirmed",
+    paidAmount: 50,
+    totalPrice: 100
+  });
+  await createMaterialLock(reservation.id);
+  const start = await request(`/api/staff/catering/reservations/${reservation.id}/start-event`);
+  assert.equal(start.status, 200, await start.clone().text());
+
+  const unpaidCompletion = await request(`/api/staff/catering/reservations/${reservation.id}/complete`);
+  assert.equal(unpaidCompletion.status, 409);
+  assert.match((await unpaidCompletion.json()).message, /PHP 50\.00 is still due/);
+
+  const balancePayment = await request(`/api/staff/catering/reservations/${reservation.id}/record-payment`, {
+    method: "POST",
+    body: { amount: 50, idempotency_key: `${reservation.id}-balance-payment-key` }
+  });
+  assert.equal(balancePayment.status, 200, await balancePayment.clone().text());
+  const completion = await request(`/api/staff/catering/reservations/${reservation.id}/complete`);
+  assert.equal(completion.status, 200, await completion.clone().text());
+  assert.equal(
+    (await prisma.cateringReservation.findUniqueOrThrow({ where: { id: reservation.id } })).status,
+    "completed"
+  );
+});
+
+test("concurrent catering payments cannot oversell stock at the confirmation threshold", async () => {
+  const fixture = await createSushiPackageFixture(6n);
+  const reservations = await Promise.all([
+    createPendingSushiReservation(fixture.stationPackage.id, `${fixture.fixtureId}-first`),
+    createPendingSushiReservation(fixture.stationPackage.id, `${fixture.fixtureId}-second`)
+  ]);
+  const reviews = await Promise.all(reservations.map((reservation) =>
+    request(`/api/staff/catering/reservations/${reservation.id}/approve`, {
+      body: { mobilization_fee: 0 }
+    })
+  ));
+  assert.deepEqual(reviews.map((response) => response.status), [200, 200]);
+
+  const paymentResponses = await Promise.all(reservations.map((reservation, index) =>
+    request(`/api/staff/catering/reservations/${reservation.id}/record-payment`, {
+      method: "POST",
+      body: {
+        amount: 50,
+        idempotency_key: `${fixture.fixtureId}-payment-${index}-key`
+      }
+    })
+  ));
+  assert.deepEqual(paymentResponses.map((response) => response.status).sort(), [200, 409]);
+
+  const [updatedReservations, locks, reservedMovements] = await Promise.all([
+    prisma.cateringReservation.findMany({
+      where: { id: { in: reservations.map((reservation) => reservation.id) } },
+      orderBy: { reservation_id: "asc" },
+      select: { id: true, status: true }
+    }),
+    prisma.cateringIngredientLock.findMany({
+      where: { catering_reservation_id: { in: reservations.map((reservation) => reservation.id) } }
+    }),
+    prisma.inventoryMovement.count({
+      where: {
+        raw_material_id: fixture.material.id,
+        source_type: "catering",
+        action: "Reserved"
+      }
+    })
+  ]);
+  assert.deepEqual(updatedReservations.map((reservation) => reservation.status).sort(), ["confirmed", "pending_approval"]);
+  assert.equal(locks.length, 1);
+  assert.equal(Number(locks[0].reserved_quantity), 4);
+  assert.equal(reservedMovements, 1);
+});
+
+test("cancelling before preparation releases locks without consuming stock", async () => {
+  const reservation = await createReservation({ status: "confirmed" });
   const { material, lock } = await createMaterialLock(reservation.id);
 
   const response = await request(`/api/staff/catering/reservations/${reservation.id}/cancel`, {

@@ -80,14 +80,14 @@ function stylesheet(profile: PrintProfile, preview = false) {
     body.print-preview { display: flex; justify-content: center; min-height: 100vh; padding: 12px; background: #eee; }
     .receipt { width: ${profile.paperWidthMm}mm; max-width: 100%; margin: 0 auto; padding: ${profile.topPaddingMm}mm ${profile.sidePaddingMm}mm 0; box-sizing: border-box; color: #000; background: #fff; break-inside: avoid; page-break-inside: avoid; }
     .print-preview .receipt { flex: 0 0 auto; }
-    .receipt-header { margin: 0 0 3mm; text-align: center; }
+    .receipt-header { margin: 0 0 2mm; text-align: center; }
     .logo-wrap { width: 100%; margin: 0 auto; }
     .receipt-logo { display: block; width: 100%; height: auto; margin: 0 auto; image-rendering: pixelated; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
     .receipt-logo-fallback { display: none; font-size: ${scaledFont(20)}; font-weight: 700; letter-spacing: .2em; text-align: center; }
     .receipt-logo-fallback.is-visible { display: block; }
     .logo { display: block; width: 100%; height: auto; margin: 0 auto; }
     .brand-name { margin-top: 1mm; text-align: center; font-size: ${scaledFont(11)}; font-weight: 700; letter-spacing: .2em; }
-    .receipt-title { margin: 1mm 0 0; text-align: center; font-size: ${scaledFont(14)}; line-height: 1.7; font-weight: 700; letter-spacing: .06em; }
+    .receipt-title { margin: 1mm 0 0; text-align: center; font-size: ${scaledFont(14)}; line-height: 1.25; font-weight: 700; letter-spacing: .06em; }
     .order-title { font-size: ${scaledFont(16.5)}; letter-spacing: 0; }
     .not-a-receipt { width: max-content; max-width: 100%; margin: 1mm auto 2mm; border: 2px solid #000; padding: 0 5px; text-align: center; font-size: ${scaledFont(9)}; font-weight: 700; letter-spacing: .12em; }
     .inverse-block { margin: 2mm 0; padding: 2mm; background: #000; color: #fff; text-align: center; font-weight: 700; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
@@ -100,27 +100,41 @@ function stylesheet(profile: PrintProfile, preview = false) {
     .label { display: block; font-size: ${scaledFont(9)}; font-weight: 700; letter-spacing: .12em; }
     .value { display: block; overflow-wrap: anywhere; font-weight: 700; }
     .receipt-section { margin-top: 3mm; }
-    .section-title { display: table; margin: 0 0 2mm; border-bottom: 2px solid #000; font-size: ${scaledFont(9)}; line-height: 1.7; font-weight: 700; letter-spacing: .2em; }
-    .receipt-row { display: flex; min-width: 0; align-items: flex-start; justify-content: space-between; gap: 4px; padding: 1mm 0; line-height: 1.7; }
+    .section-title { display: table; margin: 0 0 1mm; border-bottom: 1px dashed #000; font-size: ${scaledFont(9)}; line-height: 1.4; font-weight: 700; letter-spacing: .2em; }
+    .receipt-row { display: flex; min-width: 0; align-items: flex-start; justify-content: space-between; gap: 2px; padding: .35mm 0; line-height: 1.25; }
     .row-label { min-width: 0; flex: 1 1 auto; overflow-wrap: anywhere; }
     .row-value { max-width: 55%; flex: 0 1 auto; overflow-wrap: anywhere; text-align: right; }
     .row-value.amount { max-width: none; flex: 0 0 auto; white-space: nowrap; }
     .strong { font-weight: 700; }
-    .item-row { display: grid; min-width: 0; grid-template-columns: 7mm minmax(0, 1fr) max-content; align-items: start; gap: 1mm; margin: 1mm 0; }
-    .item-quantity { font-weight: 700; }
-    .item-name { min-width: 0; overflow-wrap: normal; word-break: normal; hyphens: manual; }
+    .item-row { display: grid; min-width: 0; grid-template-columns: minmax(0, 1fr) 24mm; align-items: start; gap: 1mm; margin: .8mm 0; font-size: ${scaledFont(13)}; line-height: 1.25; }
+    .item-row.order-item-row { grid-template-columns: minmax(0, 1fr); font-size: ${scaledFont(14)}; }
+    .item-copy { display: flex; min-width: 0; align-items: flex-start; gap: 1mm; }
+    .item-quantity { flex: 0 0 auto; font-weight: 700; }
+    .item-name { min-width: 0; flex: 1 1 auto; overflow-wrap: normal; word-break: normal; white-space: normal; hyphens: manual; }
     .item-note { display: block; padding-left: 2mm; overflow-wrap: normal; font-size: ${scaledFont(9)}; }
-    .item-amount { white-space: nowrap; text-align: right; font-weight: 700; }
-    .kitchen-station-title { margin: 2mm 0; text-align: center; font-size: ${scaledFont(19)}; line-height: 1.2; font-weight: 900; letter-spacing: .04em; }
-    .slip-pair { margin: 1mm 0; text-align: center; font-size: ${scaledFont(12)}; font-weight: 700; }
-    .pickup-time-block { margin: 2mm 0; padding: 2mm; border: 2px solid #000; text-align: center; }
-    .pickup-time-block span { display: block; font-size: ${scaledFont(10)}; font-weight: 700; letter-spacing: .12em; }
-    .pickup-time-block strong { display: block; font-size: ${scaledFont(18)}; line-height: 1.3; font-weight: 900; }
-    .divider { height: 0; margin: 2mm 0; border-top: 1px dashed #000; }
-    .heavy-divider { height: 0; margin: 2mm 0; border-top: 4px double #000; }
-    .total-block { margin: 2mm 0; text-align: center; }
-    .total-label { display: block; font-size: ${scaledFont(9)}; font-weight: 700; letter-spacing: .12em; }
-    .total-amount { display: block; overflow-wrap: anywhere; font-size: ${scaledFont(20)}; line-height: 1.7; font-weight: 700; }
+    .item-amount { width: 24mm; white-space: nowrap; text-align: right; font-size: ${scaledFont(11)}; font-weight: 700; }
+    .print-details { display: flex; min-width: 0; align-items: baseline; gap: 1mm; margin: 0 0 1mm; font-size: ${scaledFont(11)}; line-height: 1.25; white-space: nowrap; }
+    .details-date { flex: 0 0 auto; }
+    .details-place { flex: 0 0 auto; font-weight: 700; }
+    .details-customer { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .order-details { margin: 0 0 1mm; font-size: ${scaledFont(11)}; line-height: 1.25; }
+    .order-details .details-date-line { display: flex; min-width: 0; overflow: hidden; white-space: nowrap; }
+    .order-details .details-date-line .details-date { flex: 0 0 auto; }
+    .order-details .details-date-line .details-customer { flex: 1 1 auto; }
+    .order-details .details-line { display: flex; min-width: 0; align-items: baseline; overflow: hidden; white-space: nowrap; }
+    .order-details .details-line > strong,
+    .order-details .details-line > span:not(.details-customer) { flex: 0 0 auto; }
+    .order-details .details-customer { flex: 1 1 auto; }
+    .round-info, .order-payment-note { margin: .5mm 0; font-size: ${scaledFont(11)}; line-height: 1.2; }
+    .divider { height: 0; margin: 1.5mm 0; border-top: 1px dashed #000; }
+    .heavy-divider { height: 0; margin: 1.5mm 0; border-top: 1px dashed #000; }
+    .total-block { margin: 1mm 0; text-align: center; }
+    .total-label { display: block; font-size: ${scaledFont(10)}; font-weight: 700; letter-spacing: .08em; }
+    .total-amount { display: block; overflow: hidden; font-size: ${scaledFont(14)}; line-height: 1.25; font-weight: 700; white-space: nowrap; }
+    .bill-note, .receipt-footer { margin: 1mm 0; text-align: center; font-size: ${scaledFont(10)}; line-height: 1.2; }
+    .bill-note p, .receipt-footer p { margin: 0; }
+    .bill-note p + p, .receipt-footer p + p { margin-top: .5mm; }
+    .receipt-section { margin-top: 1.5mm; }
     .receipt-thanks { margin: 1mm 0; overflow-wrap: anywhere; text-align: center; font-size: ${scaledFont(9)}; }
     .strong-thanks { font-weight: 700; }
     .booking-status { margin: 0 0 2mm; text-align: center; font-size: ${scaledFont(9)}; }
