@@ -1,18 +1,16 @@
 import { useState } from "react";
-import { Activity, Printer, ShieldCheck, UsersRound } from "lucide-react";
+import { Activity, ShieldCheck, UsersRound } from "lucide-react";
 import { useAuth } from "../../hooks/useAuth";
 import { humanizeEnum } from "../../lib/display";
 import { Tabs } from "../../components/ui/tabs";
 import AdminSettings from "../../components/settings/AdminSettings";
-import PrintSettings from "../../components/settings/PrintSettings";
 import "./Settings.css";
 
-type SettingsTab = "users" | "activity" | "printing";
+type SettingsTab = "users" | "activity";
 
 const settingsTabs = [
   { id: "users", label: "Users", icon: <UsersRound aria-hidden="true" size={17} /> },
-  { id: "activity", label: "Activity log", icon: <Activity aria-hidden="true" size={17} /> },
-  { id: "printing", label: "Printing", icon: <Printer aria-hidden="true" size={17} /> }
+  { id: "activity", label: "Activity log", icon: <Activity aria-hidden="true" size={17} /> }
 ];
 
 export default function Settings() {
@@ -66,9 +64,7 @@ export default function Settings() {
           aria-labelledby={`settings-tab-${activeTab}`}
           className="settings-tabpanel"
         >
-          {activeTab === "printing"
-            ? <PrintSettings />
-            : <AdminSettings activeTab={activeTab} />}
+          <AdminSettings activeTab={activeTab} />
         </div>
       </section>
     </main>

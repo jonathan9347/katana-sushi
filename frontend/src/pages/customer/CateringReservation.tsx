@@ -1,5 +1,5 @@
 import { FormEvent, ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
-import { Check, CheckCircle2, Clock3, Send, ShieldCheck, ShoppingBag, X } from "lucide-react";
+import { Check, CheckCircle2, ChevronDown, ChevronUp, Clock3, Send, ShieldCheck, ShoppingBag, X } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { Dialog } from "../../components/ui/dialog";
@@ -362,7 +362,11 @@ export default function CateringReservation() {
   const [notice, setNotice] = useState("");
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [cateringModal, setCateringModal] = useState<"inclusions" | "addons" | null>(null);
+  const [summaryExpanded, setSummaryExpanded] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const summaryToggleButtonRef = useRef<HTMLButtonElement>(null);
+  const summaryCloseButtonRef = useRef<HTMLButtonElement>(null);
+  const summaryTouchStartY = useRef<number | null>(null);
   const [submittedBooking, setSubmittedBooking] = useState<{
     reference: string;
     planPercent: number;
@@ -570,6 +574,57 @@ export default function CateringReservation() {
     return null;
   }
 
+  const bookingDetailsError = getBookingDetailsError();
+  const reviewDisabledReason = bookingDetailsError
+    ? !form.event_date || !form.event_time || bookingDetailsError === "Choose a future event date and time."
+      ? "Choose the event date and time."
+      : bookingDetailsError
+    : "";
+
+  useEffect(() => {
+    if (!summaryExpanded) return;
+
+    const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+
+    const getFocusableElements = () => Array.from(
+      document.querySelectorAll<HTMLElement>(
+        '.catering-booking-panel [data-summary-focusable]:not([disabled])'
+      )
+    ).filter((element) => element.getClientRects().length > 0 && getComputedStyle(element).visibility !== "hidden");
+    summaryCloseButtonRef.current?.focus();
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setSummaryExpanded(false);
+        return;
+      }
+      if (event.key !== "Tab") return;
+
+      const focusableElements = getFocusableElements();
+      const first = focusableElements[0];
+      const last = focusableElements[focusableElements.length - 1];
+      if (!first || !last) {
+        event.preventDefault();
+      } else if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("keydown", handleKeyDown);
+      document.body.style.overflow = previousOverflow;
+      previousFocus?.focus();
+    };
+  }, [summaryExpanded]);
+
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const bookingDetailsError = getBookingDetailsError();
@@ -662,15 +717,111 @@ export default function CateringReservation() {
   }
 
   return (
-    <main className="w-full px-4 pt-3 pb-24 md:px-6 md:pb-4 lg:px-3 lg:pb-3">
-      <section className="w-full">
-        <div className="w-full">
-          <div className="w-full">
-            <div className="grid w-full items-start gap-6 min-[1001px]:grid-cols-[minmax(0,1fr)_400px] min-[1001px]:gap-3">
-            <div>
+    <main className="catering-booking-page w-full px-4 pt-3 pb-24 md:px-6 lg:px-8">
+      <div className="catering-booking-layout">
+        <div className="catering-booking-form-column">
             <BackToHome className="mb-3" />
-            <div className="space-y-6">
-            <p className="text-sm text-neutral-300">Pick a package size under each station, then add Tuna or Salmon by the kilo if you like.</p>
+            <p className="catering-booking-intro">Choose the event details and a package size under each station. Add Tuna or Salmon by the kilo if you like.</p>
+
+            <section className="catering-event-panel" aria-labelledby="catering-event-panel-title">
+              <header className="catering-booking-header">
+                <div>
+                  <h2 id="catering-event-panel-title">Event and booking details</h2>
+                  <p className="catering-event-subtitle">Tell us when your event is and review your selected packages.</p>
+                </div>
+                <p className="catering-station-summary">
+                  {selectedStationCount} {selectedStationCount === 1 ? "station" : "stations"} · {money(totalPriceTotal)}
+                </p>
+              </header>
+              <div className="catering-event-panel-body">
+                <section className="catering-booking-event-fields">
+                  <h3>Event</h3>
+                  <div className="catering-event-fields-grid">
+                    <label className="catering-field">
+                      <span className="customer-label">Event Date *</span>
+                      <input className="customer-input catering-form-input" type="date" min={earliestEventDate()} value={form.event_date} onChange={(event) => setField("event_date", event.target.value)} required />
+                    </label>
+                    <label className="catering-field">
+                      <span className="customer-label">Event Time *</span>
+                      <input className="customer-input catering-form-input" type="time" value={form.event_time} onChange={(event) => setField("event_time", event.target.value)} required />
+                    </label>
+                    <label className="catering-field catering-field-wide">
+                      <span className="customer-label">Type of Event *</span>
+                      <select className="customer-input catering-form-input" value={form.event_type} onChange={(event) => setField("event_type", event.target.value)} required>
+                        <option value="">Select event type</option>
+                        <option value="Wedding">Wedding</option>
+                        <option value="Birthday">Birthday</option>
+                        <option value="Corporate Event">Corporate Event</option>
+                        <option value="Private Party">Private Party</option>
+                        <option value="Graduation">Graduation</option>
+                        <option value="Others">Others</option>
+                      </select>
+                    </label>
+                    {form.event_type === "Others" && (
+                      <label className="catering-field catering-field-wide">
+                        <span className="customer-label">Please specify *</span>
+                        <input className="customer-input catering-form-input" maxLength={60} value={form.event_type_other} onChange={(event) => setField("event_type_other", event.target.value)} required />
+                      </label>
+                    )}
+                  </div>
+                  {(!form.event_date || !form.event_time) && (
+                    <p className="catering-inline-hint" role="status">Choose the event date and time.</p>
+                  )}
+                </section>
+
+                <section className="catering-booking-order">
+                  <h3>Your order</h3>
+                  {selectedPackages.length === 0 ? (
+                    <div className="catering-booking-empty">
+                      <span aria-hidden="true"><ShoppingBag /></span>
+                      <p>Select a station package to begin your order.</p>
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      {selectedPackages.map((item) => {
+                        const type = getStationType(item);
+                        const isAddon = type === "tuna_add_on" || type === "salmon_add_on";
+                        const quantity = Number(form.package_quantities[item.id]) || 0;
+                        const rate = item.items?.pricePerUnit ?? item.items?.pricePerKg ?? 0;
+                        const linePrice = getPackagePrice(item, isPerUnitPackage(item) ? quantity : undefined);
+                        const title = isAddon
+                          ? `${item.name} add-on`
+                          : type === "whole_tuna"
+                            ? "Whole Tuna"
+                            : allStations.find((station) => station.id === type)?.name ?? item.name;
+                        const detail = isAddon
+                          ? `${quantity} kg × ${money(rate)}/kg`
+                          : type === "whole_tuna"
+                            ? `${quantity} kg × ${money(rate)}/kg`
+                            : item.items?.fixedPax
+                              ? `${item.items.fixedPax} pax`
+                              : item.description ?? `${item.minPax}–${item.maxPax} pax`;
+
+                        return (
+                          <div key={item.id} className="catering-booking-order-line">
+                            <div className="min-w-0">
+                              <p className="font-semibold text-[var(--customer-text)]">{title}</p>
+                              <p className="mt-0.5 text-xs text-[var(--customer-muted)]">{detail}</p>
+                            </div>
+                            <span className="shrink-0 font-bold text-[var(--customer-text)]">{money(linePrice)}</span>
+                          </div>
+                        );
+                      })}
+                      <div className="flex items-center justify-between gap-3 text-sm">
+                        <span className="text-[var(--customer-muted)]">Headcount</span>
+                        <span className="font-bold">{headcountNumber === null ? "Not applicable" : `${headcountNumber} pax`}</span>
+                      </div>
+                    </div>
+                  )}
+                </section>
+
+                {isZeroQuoteOnlyReservation && (
+                  <p className="catering-quote-notice">
+                    This option needs a custom quote. Select priced packages here or send a catering inquiry.
+                  </p>
+                )}
+              </div>
+            </section>
 
             <section className="space-y-6" aria-label="Catering stations and add-ons">
               {packagesQuery.isPending && <p className="text-sm text-neutral-300" role="status">Loading catering stations...</p>}
@@ -894,154 +1045,129 @@ export default function CateringReservation() {
                 </div>
               )}
             </section>
+        </div>
+        {summaryExpanded && (
+          <button
+            type="button"
+            className="catering-sheet-backdrop"
+            aria-label="Close booking summary"
+            onClick={() => setSummaryExpanded(false)}
+          />
+        )}
+        <aside
+          id="catering-mobile-details"
+          className={`catering-booking-panel${summaryExpanded ? " is-expanded" : ""}`}
+        >
+          <header className="catering-booking-header">
+            <div>
+              <h2>Booking summary</h2>
+              <p>Updated as you choose packages and a payment plan.</p>
             </div>
+            <strong className="catering-desktop-total" aria-live="polite">
+              {money(totalPriceTotal)}
+            </strong>
+          </header>
+          <button
+            ref={summaryToggleButtonRef}
+            type="button"
+            className="catering-mobile-summary-toggle"
+            aria-label={summaryExpanded ? "Collapse booking summary" : "Expand booking summary"}
+            aria-controls="catering-summary-content"
+            aria-expanded={summaryExpanded}
+            onClick={() => setSummaryExpanded((expanded) => !expanded)}
+            data-summary-focusable
+          >
+            <span className="catering-mobile-total">
+              <small>Total</small>
+              <strong className="catering-animated-total" key={totalPriceTotal} aria-live="polite">{money(totalPriceTotal)}</strong>
+            </span>
+            <span className="catering-mobile-plan">Pay {form.payment_plan_percent}%</span>
+            <span className="catering-mobile-expand-label">
+              {summaryExpanded ? "Close" : "Details"}
+              {summaryExpanded ? <ChevronDown aria-hidden="true" /> : <ChevronUp aria-hidden="true" />}
+            </span>
+          </button>
+          <footer
+            id="catering-summary-content"
+            className="catering-booking-actions"
+            role={summaryExpanded ? "dialog" : undefined}
+            aria-modal={summaryExpanded || undefined}
+            aria-labelledby="catering-summary-title"
+            onTouchStart={(event) => {
+              summaryTouchStartY.current = event.touches[0]?.clientY ?? null;
+            }}
+            onTouchEnd={(event) => {
+              const startY = summaryTouchStartY.current;
+              summaryTouchStartY.current = null;
+              const endY = event.changedTouches[0]?.clientY;
+              if (startY !== null && endY !== undefined && endY - startY > 72) {
+                setSummaryExpanded(false);
+              }
+            }}
+          >
+            <div className="catering-summary-sheet-heading">
+              <h2 id="catering-summary-title">Price breakdown</h2>
+              <button
+                ref={summaryCloseButtonRef}
+                type="button"
+                aria-label="Close booking summary"
+                onClick={() => setSummaryExpanded(false)}
+                data-summary-focusable
+              >
+                <X aria-hidden="true" />
+              </button>
             </div>
-            <aside
-              id="catering-mobile-details"
-              className="catering-booking-panel"
-            >
-              <header className="catering-booking-header">
-                <h2 className="text-lg font-bold">Event and booking details</h2>
-                <p>{selectedStationCount} {selectedStationCount === 1 ? "station" : "stations"} · {money(totalPriceTotal)}</p>
-              </header>
-              <div className="catering-booking-body">
-                <section className="catering-booking-event-fields">
-                  <h3>Event</h3>
-                  <div className="grid gap-3 sm:grid-cols-2">
-                    <label className="block">
-                      <span className="customer-label">Event Date *</span>
-                      <input className="customer-input py-2.5" type="date" min={earliestEventDate()} value={form.event_date} onChange={(event) => setField("event_date", event.target.value)} required />
-                    </label>
-                    <label className="block">
-                      <span className="customer-label">Event Time *</span>
-                      <input className="customer-input py-2.5" type="time" value={form.event_time} onChange={(event) => setField("event_time", event.target.value)} required />
-                    </label>
-                    <label className="block sm:col-span-2">
-                      <span className="customer-label">Type of Event *</span>
-                      <select className="customer-input py-2.5" value={form.event_type} onChange={(event) => setField("event_type", event.target.value)} required>
-                        <option value="">Select event type</option>
-                        <option value="Wedding">Wedding</option>
-                        <option value="Birthday">Birthday</option>
-                        <option value="Corporate Event">Corporate Event</option>
-                        <option value="Private Party">Private Party</option>
-                        <option value="Graduation">Graduation</option>
-                        <option value="Others">Others</option>
-                      </select>
-                    </label>
-                    {form.event_type === "Others" && (
-                      <label className="block sm:col-span-2">
-                        <span className="customer-label">Please specify *</span>
-                        <input className="customer-input py-2.5" maxLength={60} value={form.event_type_other} onChange={(event) => setField("event_type_other", event.target.value)} required />
-                      </label>
-                    )}
-                  </div>
-                </section>
-
-                <section className="catering-booking-order">
-                  <h3>Your order</h3>
-                  {selectedPackages.length === 0 ? (
-                    <div className="catering-booking-empty">
-                      <span aria-hidden="true"><ShoppingBag /></span>
-                      <p>Select a station package to begin your order.</p>
-                    </div>
-                  ) : (
-                    <div className="space-y-3">
-                      {selectedPackages.map((item) => {
-                        const type = getStationType(item);
-                        const isAddon = type === "tuna_add_on" || type === "salmon_add_on";
-                        const quantity = Number(form.package_quantities[item.id]) || 0;
-                        const rate = item.items?.pricePerUnit ?? item.items?.pricePerKg ?? 0;
-                        const linePrice = getPackagePrice(item, isPerUnitPackage(item) ? quantity : undefined);
-                        const title = isAddon
-                          ? `${item.name} add-on`
-                          : type === "whole_tuna"
-                            ? "Whole Tuna"
-                            : allStations.find((station) => station.id === type)?.name ?? item.name;
-                        const detail = isAddon
-                          ? `${quantity} kg × ${money(rate)}/kg`
-                          : type === "whole_tuna"
-                            ? `${quantity} kg × ${money(rate)}/kg`
-                            : item.items?.fixedPax
-                              ? `${item.items.fixedPax} pax`
-                              : item.description ?? `${item.minPax}–${item.maxPax} pax`;
-
-                        return (
-                          <div key={item.id} className="catering-booking-order-line">
-                            <div className="min-w-0">
-                              <p className="font-semibold text-[var(--customer-text)]">{title}</p>
-                              <p className="mt-0.5 text-xs text-[var(--customer-muted)]">{detail}</p>
-                            </div>
-                            <span className="shrink-0 font-bold text-[var(--customer-text)]">{money(linePrice)}</span>
-                          </div>
-                        );
-                      })}
-                      <div className="flex items-center justify-between gap-3 text-sm">
-                        <span className="text-[var(--customer-muted)]">Headcount</span>
-                        <span className="font-bold">{headcountNumber === null ? "Not applicable" : `${headcountNumber} pax`}</span>
-                      </div>
-                    </div>
-                  )}
-                </section>
-
-                {isZeroQuoteOnlyReservation && (
-                  <p className="rounded-lg border border-amber-300/30 bg-amber-300/10 px-3 py-2 text-sm font-semibold text-amber-100">
-                    This option needs a custom quote. Select priced packages here or send a catering inquiry.
-                  </p>
-                )}
-
-              </div>
-              <footer className="catering-booking-actions">
-                <section className="catering-booking-price-summary">
-                  <h3>Price breakdown</h3>
+            <section className="catering-booking-price-summary">
+                  <h3 className="sr-only">Price breakdown</h3>
                   <div><span>Package subtotal</span><strong>{money(packageSubtotalTotal)}</strong></div>
                   <div><span>Add-ons</span><strong>{money(addonSubtotalTotal)}</strong></div>
                   <div className="catering-booking-price-total">
                     <span>Total</span><strong>{money(totalPriceTotal)}</strong>
                   </div>
-                </section>
-                <fieldset className="grid gap-3 rounded-lg border border-[var(--customer-border)] p-4">
-                  <legend className="px-1 text-sm font-bold text-[var(--customer-text)]">Choose your payment plan</legend>
+                  <div><span>Required amount</span><strong>{money(requiredAmountPreview)}</strong></div>
+                  <div><span>Remaining balance</span><strong>{money(balanceAfterPlanPreview)}</strong></div>
+            </section>
+            <fieldset className="catering-plan-fieldset">
+                  <legend>Choose your payment plan</legend>
+                  <div className={`catering-plan-control${form.payment_plan_percent === 100 ? " is-full" : ""}`}>
+                    <span className="catering-plan-indicator" aria-hidden="true" />
                   {[50, 100].map((planPercent) => {
                     const requiredAmount = Number((totalPriceTotal * planPercent / 100).toFixed(2));
-                    const balance = Number((totalPriceTotal - requiredAmount).toFixed(2));
                     return (
-                      <label key={planPercent} className="flex cursor-pointer items-start gap-3 rounded-md border border-[var(--customer-border)] bg-white/5 p-3">
+                      <label key={planPercent} className="catering-plan-option">
                         <input
                           type="radio"
                           name="catering-payment-plan"
                           value={planPercent}
                           checked={form.payment_plan_percent === planPercent}
                           onChange={() => setField("payment_plan_percent", planPercent as 50 | 100)}
-                          className="mt-1 h-4 w-4 accent-katana-red"
                         />
-                        <span className="flex-1">
-                          <span className="flex flex-wrap items-center justify-between gap-2 font-bold text-[var(--customer-text)]">
-                            <span>Pay {planPercent}%</span><span>{money(requiredAmount)}</span>
-                          </span>
-                          <span className="mt-1 block text-xs text-[var(--customer-muted)]">
-                            {planPercent === 50 ? `Remaining balance: ${money(balance)}.` : "No remaining balance after the required amount."} No payment is taken when you submit.
-                          </span>
+                        <span className="catering-plan-option-copy">
+                          <strong>{planPercent}%</strong>
+                          <small>{money(requiredAmount)}</small>
                         </span>
                       </label>
                     );
                   })}
-                  <p className="text-xs text-[var(--customer-muted)]">
-                    Your payment amount is calculated from the final booking total. Staff will contact you after reviewing the request.
+                  </div>
+                  <p className="catering-plan-helper">
+                    {form.payment_plan_percent === 50
+                      ? `Remaining ${money(balanceAfterPlanPreview)} is paid before the event ends.`
+                      : "Nothing remains after this payment."}
                   </p>
-                </fieldset>
-                <label className="catering-booking-ack">
-                  <input checked={form.acknowledged} className="mt-1 h-4 w-4 accent-katana-red" type="checkbox" onChange={(event) => setField("acknowledged", event.target.checked)} />
-                  I understand this reservation is pending staff approval.
-                </label>
-                <button
+            </fieldset>
+            <label className="catering-booking-ack">
+                  <input checked={form.acknowledged} type="checkbox" onChange={(event) => setField("acknowledged", event.target.checked)} />
+                  <span>I understand this reservation is pending staff approval.</span>
+            </label>
+            {reviewDisabledReason && (
+              <p className="catering-review-reason" role="status">{reviewDisabledReason}</p>
+            )}
+            <button
                   type="button"
                   aria-haspopup="dialog"
                   onClick={() => {
-                    const bookingDetailsError = getBookingDetailsError();
-                    if (bookingDetailsError) {
-                      setNotice(bookingDetailsError);
-                      return;
-                    }
+                    if (bookingDetailsError) return;
                     setNotice("");
                     setDetailsOpen(true);
                   }}
@@ -1051,19 +1177,19 @@ export default function CateringReservation() {
                     event.currentTarget.style.setProperty("--booking-ripple-y", `${event.clientY - bounds.top}px`);
                   }}
                   className="catering-booking-submit customer-btn-primary"
-                  disabled={selectedStationCount === 0 || !form.acknowledged}
-                >
+                  disabled={Boolean(reviewDisabledReason) || isSubmitting}
+                  data-summary-focusable
+            >
                   <Send className="h-4 w-4" aria-hidden="true" />
                   Review request
-                </button>
-                <p className="text-center text-xs text-[var(--customer-muted)]" role="status">
-                  Staff review your request and contact you to arrange payment in cash.
-                </p>
-                {notice && <p className="rounded-md bg-red-50 px-3 py-2 text-sm font-medium text-katana-red" role="alert">{notice}</p>}
-              </footer>
-            </aside>
-          </div>
-        </div>
+            </button>
+            <p className="catering-payment-note">
+              No payment is taken when you submit. Staff will contact you to arrange cash payment.
+            </p>
+            {notice && <p className="rounded-md bg-red-50 px-3 py-2 text-sm font-medium text-katana-red" role="alert">{notice}</p>}
+          </footer>
+        </aside>
+      </div>
         {cateringModal === "inclusions" && (
           <CateringModal title="Sushi Station inclusions" onClose={() => setCateringModal(null)}>
             <div className="min-h-0 overflow-y-auto p-5">
@@ -1305,8 +1431,6 @@ export default function CateringReservation() {
             </form>
           </div>
         </Dialog>
-        </div>
-      </section>
     </main>
   );
 }

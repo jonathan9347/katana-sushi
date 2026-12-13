@@ -749,3 +749,739 @@
     padding-right: 18px;
   }
 }
+
+.catering-booking-page {
+  max-width: 1600px;
+  margin: 0 auto;
+  padding-bottom: calc(6.5rem + env(safe-area-inset-bottom));
+  color: var(--customer-text);
+}
+
+.catering-booking-layout {
+  display: grid;
+  min-width: 0;
+  gap: 1.25rem;
+  align-items: start;
+}
+
+.catering-booking-form-column {
+  display: grid;
+  min-width: 0;
+  gap: 1.25rem;
+}
+
+.catering-booking-intro {
+  max-width: 62ch;
+  margin: 0;
+  color: var(--customer-muted);
+  font-size: 0.9375rem;
+  line-height: 1.5;
+}
+
+.catering-event-panel {
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--customer-border);
+  border-radius: 1.5rem;
+  background: var(--customer-surface);
+  color: var(--customer-text);
+  box-shadow: var(--customer-card-shadow);
+}
+
+.catering-booking-page .catering-booking-header {
+  display: flex;
+  min-height: 0;
+  flex: initial;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  border: 0;
+  border-bottom: 1px solid var(--customer-border);
+  background: transparent;
+  padding: 1rem 1.25rem;
+}
+
+.catering-booking-page .catering-booking-header h2 {
+  margin: 0;
+  color: var(--customer-text);
+  font-size: 1.125rem;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  text-transform: none;
+}
+
+.catering-booking-page .catering-event-subtitle {
+  margin: 0.25rem 0 0;
+  color: var(--customer-muted);
+  font-size: 0.8125rem;
+  font-weight: 400;
+  letter-spacing: 0;
+  line-height: 1.4;
+  text-align: left;
+  text-transform: none;
+}
+
+.catering-booking-page .catering-station-summary {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  border: 1px solid color-mix(in srgb, var(--customer-primary) 16%, var(--customer-border));
+  border-radius: 999px;
+  background: var(--customer-blush);
+  padding: 0.5rem 0.75rem;
+  color: var(--customer-primary);
+  font-size: 0.6875rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  line-height: 1.2;
+  text-align: center;
+  text-transform: uppercase;
+}
+
+.catering-event-panel-body {
+  display: grid;
+  gap: 1.125rem;
+  padding: 1.125rem 1.25rem;
+}
+
+.catering-booking-page .catering-booking-event-fields,
+.catering-booking-page .catering-booking-order {
+  min-width: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  padding: 0;
+}
+
+.catering-booking-page .catering-booking-event-fields > h3,
+.catering-booking-page .catering-booking-order > h3 {
+  margin: 0 0 0.75rem;
+  color: var(--customer-text);
+  font-size: 0.9375rem;
+  font-weight: 800;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.catering-event-fields-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.875rem;
+}
+
+.catering-field {
+  display: block;
+  min-width: 0;
+}
+
+.catering-field-wide {
+  grid-column: 1 / -1;
+}
+
+.catering-booking-page .customer-label {
+  display: block;
+  margin: 0 0 0.375rem;
+  color: var(--customer-text);
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0;
+  line-height: 1.3;
+  text-transform: none;
+}
+
+.catering-booking-page .customer-input.catering-form-input {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  min-height: 3rem;
+  border: 1px solid var(--customer-border);
+  border-radius: 0.875rem;
+  background: var(--customer-surface);
+  padding: 0.625rem 0.75rem;
+  color: var(--customer-text);
+  font-size: 1rem;
+  line-height: 1.25;
+  outline: none;
+  transition: none;
+}
+
+.catering-booking-page .customer-input.catering-form-input:focus {
+  border-color: var(--customer-primary);
+  outline: 3px solid color-mix(in srgb, var(--customer-primary) 18%, transparent);
+  outline-offset: 1px;
+}
+
+.catering-booking-page :is(button, input, select):focus-visible {
+  outline: 3px solid color-mix(in srgb, var(--customer-primary) 32%, transparent);
+  outline-offset: 2px;
+}
+
+.catering-inline-hint {
+  margin: 0.625rem 0 0;
+  color: var(--customer-muted);
+  font-size: 0.75rem;
+  line-height: 1.4;
+}
+
+.catering-booking-page .catering-booking-empty {
+  border: 1px dashed var(--customer-border);
+  border-radius: 1rem;
+  background: var(--customer-surface-2);
+  padding: 1rem;
+}
+
+.catering-booking-page .catering-booking-empty > span {
+  width: 2.5rem;
+  height: 2.5rem;
+  background: var(--customer-blush);
+  color: var(--customer-primary);
+}
+
+.catering-booking-page .catering-booking-empty p {
+  max-width: none;
+  color: var(--customer-muted);
+  font-size: 0.8125rem;
+}
+
+.catering-booking-page .catering-booking-order-line {
+  border-color: var(--customer-border);
+  font-size: 0.875rem;
+}
+
+.catering-quote-notice {
+  margin: 0;
+  border-radius: 0.75rem;
+  background: var(--customer-amber-tint);
+  padding: 0.75rem 0.875rem;
+  color: var(--customer-text);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  line-height: 1.45;
+}
+
+.catering-booking-form-column > section[aria-label="Catering stations and add-ons"] {
+  display: grid;
+  gap: 1.5rem;
+}
+
+.catering-booking-form-column > section[aria-label="Catering stations and add-ons"] > div:last-child > section > div:first-child {
+  align-items: center;
+  border-width: 0 0 1px;
+  border-color: var(--customer-border);
+  padding-bottom: 0.75rem;
+}
+
+.catering-booking-form-column > section[aria-label="Catering stations and add-ons"] h2 {
+  color: var(--customer-text);
+  font-size: 1.125rem;
+  letter-spacing: -0.015em;
+}
+
+.catering-booking-panel {
+  position: sticky;
+  top: 1.5rem;
+  display: flex;
+  min-width: 0;
+  height: auto;
+  min-height: 0;
+  align-self: start;
+  flex-direction: column;
+  overflow: visible;
+  border: 1px solid var(--customer-border);
+  border-radius: 1.5rem;
+  background: var(--customer-surface);
+  color: var(--customer-text);
+  box-shadow: var(--customer-card-shadow);
+}
+
+.catering-booking-panel .catering-booking-header {
+  flex: initial;
+}
+
+.catering-desktop-total {
+  color: var(--customer-primary);
+  font-size: 1.25rem;
+  font-weight: 900;
+  white-space: nowrap;
+}
+
+.catering-mobile-summary-toggle,
+.catering-summary-sheet-heading,
+.catering-sheet-backdrop {
+  display: none;
+}
+
+.catering-booking-page .catering-booking-actions {
+  position: static;
+  display: grid;
+  flex: initial;
+  gap: 1rem;
+  border: 0;
+  background: transparent;
+  padding: 1rem 1.25rem 1.25rem;
+}
+
+.catering-booking-page .catering-booking-price-summary {
+  gap: 0.5rem;
+  color: var(--customer-text);
+  font-size: 0.875rem;
+}
+
+.catering-booking-page .catering-booking-price-summary > div {
+  align-items: center;
+  color: var(--customer-muted);
+  line-height: 1.4;
+}
+
+.catering-booking-page .catering-booking-price-summary > div strong {
+  color: var(--customer-text);
+  font-weight: 700;
+}
+
+.catering-booking-page .catering-booking-price-summary > .catering-booking-price-total {
+  border-top: 1px solid var(--customer-border);
+  margin-top: 0.125rem;
+  padding-top: 0.625rem;
+  font-size: 1rem;
+}
+
+.catering-booking-page .catering-booking-price-summary > .catering-booking-price-total strong {
+  color: var(--customer-primary);
+  font-size: 1.125rem;
+  font-weight: 900;
+}
+
+.catering-plan-fieldset {
+  display: grid;
+  min-width: 0;
+  gap: 0.625rem;
+  border: 0;
+  margin: 0;
+  padding: 0;
+}
+
+.catering-plan-fieldset legend {
+  margin-bottom: 0.625rem;
+  padding: 0;
+  color: var(--customer-text);
+  font-size: 0.875rem;
+  font-weight: 800;
+}
+
+.catering-plan-control {
+  position: relative;
+  display: grid;
+  min-height: 3.5rem;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: stretch;
+  border: 1px solid var(--customer-border);
+  border-radius: 1rem;
+  background: var(--customer-surface-2);
+  padding: 0.25rem;
+}
+
+.catering-plan-indicator {
+  position: absolute;
+  top: 0.25rem;
+  bottom: 0.25rem;
+  left: 0.25rem;
+  width: calc(50% - 0.25rem);
+  border-radius: 0.75rem;
+  background: var(--customer-primary);
+  box-shadow: 0 2px 6px color-mix(in srgb, var(--customer-primary) 20%, transparent);
+  transform: translateX(0);
+  transition: transform 180ms ease-out;
+}
+
+.catering-plan-control.is-full .catering-plan-indicator {
+  transform: translateX(100%);
+}
+
+.catering-plan-option {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  min-width: 0;
+  cursor: pointer;
+  place-items: center;
+  border-radius: 0.75rem;
+  color: var(--customer-text);
+  text-align: center;
+}
+
+.catering-plan-option:focus-within {
+  outline: 3px solid color-mix(in srgb, var(--customer-primary) 34%, transparent);
+  outline-offset: 2px;
+}
+
+.catering-plan-option input {
+  position: absolute;
+  z-index: 2;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  cursor: pointer;
+  opacity: 0;
+}
+
+.catering-plan-option-copy {
+  display: grid;
+  justify-items: center;
+  gap: 0.125rem;
+  line-height: 1.15;
+}
+
+.catering-plan-option-copy strong {
+  font-size: 0.875rem;
+  font-weight: 800;
+}
+
+.catering-plan-option-copy small {
+  font-size: 0.6875rem;
+  font-weight: 600;
+}
+
+.catering-plan-control:not(.is-full) .catering-plan-option:first-of-type,
+.catering-plan-control.is-full .catering-plan-option:last-child {
+  color: #fff;
+}
+
+.catering-plan-helper {
+  min-height: 1.125rem;
+  margin: 0;
+  color: var(--customer-muted);
+  font-size: 0.75rem;
+  line-height: 1.45;
+}
+
+.catering-booking-page .catering-booking-ack {
+  align-items: flex-start;
+  gap: 0.625rem;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  padding: 0;
+  color: var(--customer-text);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.catering-booking-ack input {
+  width: 1.125rem;
+  height: 1.125rem;
+  flex: 0 0 auto;
+  margin: 0.0625rem 0 0;
+  accent-color: var(--customer-primary);
+}
+
+.catering-review-reason,
+.catering-payment-note {
+  margin: 0;
+  color: var(--customer-muted);
+  font-size: 0.75rem;
+  line-height: 1.45;
+}
+
+.catering-review-reason {
+  color: var(--customer-primary);
+  font-weight: 700;
+}
+
+.catering-payment-note {
+  text-align: left;
+}
+
+.catering-booking-page .catering-booking-submit {
+  min-height: 3rem;
+  border-radius: 0.875rem;
+  font-size: 0.8125rem;
+  letter-spacing: 0.08em;
+}
+
+.catering-booking-page .catering-booking-submit:disabled {
+  border-color: var(--customer-border);
+  background: var(--customer-surface-2);
+  color: var(--customer-muted);
+  opacity: 1;
+}
+
+.catering-booking-panel .catering-booking-actions > p[role="alert"] {
+  margin: 0;
+  font-size: 0.8125rem;
+}
+
+.catering-animated-total {
+  display: inline-block;
+  animation: catering-total-refresh 180ms ease-out both;
+}
+
+@keyframes catering-total-refresh {
+  from {
+    transform: translateY(3px);
+    opacity: 0.35;
+  }
+  to {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+
+@media (min-width: 768px) {
+  .catering-booking-page {
+    padding-bottom: 1.5rem;
+  }
+
+  .catering-booking-layout {
+    grid-template-columns: minmax(0, 1fr) minmax(18rem, 21rem);
+    gap: 1.25rem;
+  }
+
+  .catering-booking-panel .catering-booking-header {
+    min-height: 4.5rem;
+  }
+
+  .catering-booking-panel .catering-booking-header > div p {
+    margin: 0.25rem 0 0;
+    color: var(--customer-muted);
+    font-size: 0.75rem;
+    font-weight: 400;
+    letter-spacing: 0;
+    text-align: left;
+    text-transform: none;
+  }
+}
+
+@media (max-width: 767px) {
+  .catering-booking-page {
+    padding-right: 1rem;
+    padding-bottom: calc(7rem + env(safe-area-inset-bottom));
+    padding-left: 1rem;
+  }
+
+  .catering-booking-layout {
+    display: block;
+  }
+
+  .catering-booking-form-column {
+    gap: 1rem;
+  }
+
+  .catering-booking-page .catering-booking-header {
+    align-items: flex-start;
+    gap: 0.75rem;
+    padding: 0.875rem 1rem;
+  }
+
+  .catering-booking-page .catering-booking-header h2 {
+    font-size: 1rem;
+  }
+
+  .catering-booking-page .catering-event-subtitle {
+    font-size: 0.75rem;
+  }
+
+  .catering-booking-page .catering-station-summary {
+    max-width: 45%;
+    padding: 0.4rem 0.625rem;
+    font-size: 0.625rem;
+  }
+
+  .catering-event-panel-body {
+    gap: 1rem;
+    padding: 1rem;
+  }
+
+  .catering-event-fields-grid {
+    gap: 0.75rem;
+  }
+
+  .catering-booking-panel {
+    position: fixed;
+    z-index: 40;
+    right: 0.75rem;
+    bottom: max(0.625rem, env(safe-area-inset-bottom));
+    left: 0.75rem;
+    display: block;
+    width: auto;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+    pointer-events: none;
+  }
+
+  .catering-booking-panel > .catering-booking-header {
+    display: none;
+  }
+
+  .catering-mobile-summary-toggle {
+    position: relative;
+    z-index: 2;
+    display: flex;
+    width: 100%;
+    min-height: 4rem;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    border: 1px solid color-mix(in srgb, var(--customer-primary) 16%, var(--customer-border));
+    border-radius: 1.125rem;
+    background: var(--customer-surface);
+    padding: 0.625rem 0.875rem;
+    color: var(--customer-text);
+    box-shadow: 0 12px 30px rgba(48, 25, 28, 0.18);
+    pointer-events: auto;
+  }
+
+  .catering-mobile-total {
+    display: grid;
+    min-width: 0;
+    gap: 0.0625rem;
+    text-align: left;
+  }
+
+  .catering-mobile-total small {
+    color: var(--customer-muted);
+    font-size: 0.625rem;
+    font-weight: 700;
+    line-height: 1.2;
+    text-transform: uppercase;
+  }
+
+  .catering-mobile-total strong {
+    color: var(--customer-primary);
+    font-size: 1rem;
+    font-weight: 900;
+    line-height: 1.2;
+    white-space: nowrap;
+  }
+
+  .catering-mobile-plan {
+    border-radius: 999px;
+    background: var(--customer-blush);
+    padding: 0.5rem 0.625rem;
+    color: var(--customer-primary);
+    font-size: 0.75rem;
+    font-weight: 800;
+    white-space: nowrap;
+  }
+
+  .catering-mobile-expand-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    color: var(--customer-muted);
+    font-size: 0.6875rem;
+    font-weight: 700;
+    white-space: nowrap;
+  }
+
+  .catering-mobile-expand-label svg {
+    width: 1rem;
+    height: 1rem;
+  }
+
+  .catering-booking-page .catering-booking-actions {
+    position: absolute;
+    z-index: 1;
+    right: 0;
+    bottom: calc(100% + 0.625rem);
+    left: 0;
+    display: grid;
+    max-height: min(78dvh, 42rem);
+    gap: 0.875rem;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    border: 1px solid var(--customer-border);
+    border-radius: 1.5rem;
+    background: var(--customer-surface);
+    padding: 1rem;
+    box-shadow: 0 20px 56px rgba(32, 18, 19, 0.22);
+    opacity: 0;
+    pointer-events: none;
+    transform: translateY(calc(100% + 1rem));
+    transition: transform 220ms ease, opacity 180ms ease, visibility 0s linear 220ms;
+    visibility: hidden;
+  }
+
+  .catering-booking-panel.is-expanded .catering-booking-actions {
+    opacity: 1;
+    pointer-events: auto;
+    transform: translateY(0);
+    visibility: visible;
+  }
+
+  .catering-summary-sheet-heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+  }
+
+  .catering-summary-sheet-heading h2 {
+    margin: 0;
+    color: var(--customer-text);
+    font-size: 1rem;
+    font-weight: 800;
+  }
+
+  .catering-summary-sheet-heading button {
+    display: grid;
+    width: 2.25rem;
+    height: 2.25rem;
+    flex: 0 0 auto;
+    place-items: center;
+    border: 0;
+    border-radius: 999px;
+    background: var(--customer-surface-2);
+    color: var(--customer-text);
+  }
+
+  .catering-summary-sheet-heading svg {
+    width: 1.125rem;
+    height: 1.125rem;
+  }
+
+  .catering-booking-page .catering-booking-price-summary {
+    gap: 0.375rem;
+    font-size: 0.8125rem;
+  }
+
+  .catering-plan-fieldset legend {
+    margin-bottom: 0.5rem;
+  }
+
+  .catering-plan-control {
+    min-height: 3.5rem;
+  }
+
+  .catering-plan-helper {
+    font-size: 0.75rem;
+  }
+
+  .catering-sheet-backdrop {
+    position: fixed;
+    z-index: 39;
+    inset: 0;
+    display: block;
+    border: 0;
+    background: rgba(26, 17, 18, 0.4);
+    opacity: 1;
+    transition: opacity 180ms ease;
+  }
+
+  .catering-booking-panel.is-expanded .catering-mobile-summary-toggle {
+    box-shadow: 0 4px 16px rgba(32, 18, 19, 0.12);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .catering-plan-indicator,
+  .catering-booking-actions,
+  .catering-sheet-backdrop,
+  .catering-animated-total {
+    animation: none !important;
+    transition: none !important;
+  }
+}

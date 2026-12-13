@@ -234,7 +234,8 @@ const cateringPackages = [
 async function mockApi(
   page: Page,
   packages: typeof cateringPackages = [],
-  onCateringBooking?: (body: Record<string, unknown>) => void
+  onCateringBooking?: (body: Record<string, unknown>) => void,
+  cateringReservations: typeof staffCateringReservations = staffCateringReservations
 ) {
   await page.route("**/api/**", async (route) => {
     const url = new URL(route.request().url());
@@ -314,7 +315,7 @@ async function mockApi(
         status: "pending_approval"
       };
     } else if (url.pathname === "/api/staff/catering/reservations") {
-      body = { reservations: staffCateringReservations };
+      body = { reservations: cateringReservations };
     } else if (url.pathname === "/api/catering/reservations/status/CAT-TEST-001") {
       body = {
         status: "pending_approval",
@@ -381,7 +382,10 @@ async function prepareCateringContactDialog(page: Page, planPercent: 50 | 100) {
   await page.getByLabel("Type of Event *").selectOption("Wedding");
   await page.getByRole("checkbox", { name: /understand this reservation is pending staff approval/i }).check();
   if (planPercent === 100) {
-    await page.getByRole("radio", { name: /Pay 100%/ }).check();
+    const fiftyPercent = page.getByRole("radio", { name: /^50%/ });
+    await fiftyPercent.focus();
+    await fiftyPercent.press("ArrowRight");
+    await expect(page.getByRole("radio", { name: /^100%/ })).toBeChecked();
   }
   await page.locator("#catering-mobile-details").getByRole("button", { name: "Review request" }).click();
 
@@ -401,40 +405,59 @@ test("table booking route uses the minimal Back control instead of the Home head
   await expect(page.getByTestId("desktop-customer-nav")).toHaveCount(0);
 });
 
-test("Catering booking summary stays full-height and keeps actions pinned at desktop widths", async ({ page }) => {
-  await mockApi(page);
-  await page.setViewportSize(viewportSizes[0]);
+test("Catering event form leads and the summary stays compact across viewports", async ({ page }) => {
+  await mockApi(page, cateringPackages);
   await page.goto("/catering/book");
+  const eventPanel = page.locator(".catering-event-panel");
   const panel = page.locator("#catering-mobile-details");
   const back = page.getByRole("link", { name: "Back to home" });
-  const body = panel.locator(".catering-booking-body");
-  const footer = panel.locator(".catering-booking-actions");
-  const action = panel.getByRole("button", { name: "Review request" });
+  const toggle = panel.getByRole("button", { name: "Expand booking summary" });
 
-  await expect(panel).toBeVisible();
+  await expect(eventPanel).toBeVisible();
   await expect(back).toHaveAttribute("href", "/");
   await expect(page.locator('nav a[href="/"]')).toHaveCount(0);
-  await expect(panel.getByRole("heading", { name: "Event and booking details" })).toBeVisible();
-  await expect(panel.getByText("Your order", { exact: true })).toBeVisible();
-  await expect(page.getByText("Select a station package to begin your order.")).toBeVisible();
+  await expect(eventPanel.getByRole("heading", { name: "Event and booking details" })).toBeVisible();
+  await expect(eventPanel.getByText("Your order", { exact: true })).toBeVisible();
+  await expect(eventPanel.getByText("Select a station package to begin your order.")).toBeVisible();
+  await page.setViewportSize({ width: 360, height: 800 });
+  await expect(panel.getByRole("button", { name: "Review request" })).toBeHidden();
 
-  for (const viewport of viewportSizes) {
+  for (const viewport of [
+    { width: 360, height: 800 },
+    { width: 390, height: 844 },
+    { width: 768, height: 1024 },
+    { width: 1280, height: 800 }
+  ]) {
     await page.setViewportSize(viewport);
-    await expectPanelBounds(page, "#catering-mobile-details", viewport.height);
-    await expect(action).toBeInViewport();
-    await expect(body.getByLabel("Event Date *")).toBeVisible();
-    await expect(body.getByLabel("Event Time *")).toBeVisible();
-    await expect(footer).toBeVisible();
-    await expect.poll(() => footer.evaluate((element) => element.getBoundingClientRect().bottom)).toBeLessThanOrEqual(viewport.height - 11);
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await expect(eventPanel.getByLabel("Event Date *")).toBeVisible();
+    await expect(eventPanel.getByLabel("Event Time *")).toBeVisible();
+    const eventFieldsBottom = await eventPanel.getByLabel("Event Time *").evaluate((element) =>
+      Math.round(element.getBoundingClientRect().bottom)
+    );
+    expect(eventFieldsBottom).toBeLessThanOrEqual(viewport.height * 0.6);
+    await expect(eventPanel.locator(".catering-station-summary")).toContainText("0 stations");
+
+    if (viewport.width < 768) {
+      await expect(toggle).toBeVisible();
+      await toggle.click();
+      await expect(panel.getByRole("dialog", { name: "Price breakdown" })).toBeVisible();
+      await expect(panel.getByText("Required amount")).toBeVisible();
+      await expect(panel.getByRole("button", { name: "Review request" })).toBeDisabled();
+      await expect(panel.getByText("Choose the event date and time.")).toBeVisible();
+      await panel.getByRole("button", { name: "Collapse booking summary" }).click();
+      await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    } else {
+      await expect.poll(() => panel.evaluate((element) => getComputedStyle(element).position)).toBe("sticky");
+    }
   }
 
-  await page.locator('main section[aria-label="Catering stations and add-ons"]').evaluate((left) => {
-    (left as HTMLElement).style.minHeight = "1600px";
-  });
-  await page.evaluate(() => window.scrollTo(0, 200));
-  await expect.poll(() => panel.evaluate((element) => Math.round(element.getBoundingClientRect().top))).toBe(24);
-  await page.setViewportSize({ width: 800, height: 900 });
-  await expect.poll(() => panel.evaluate((element) => getComputedStyle(element).position)).toBe("static");
+  await page.getByRole("button", { name: /50–60 pax/ }).click();
+  await eventPanel.getByLabel("Event Date *").fill("2099-01-01");
+  await eventPanel.getByLabel("Event Time *").fill("18:00");
+  await eventPanel.getByLabel("Type of Event *").selectOption("Wedding");
+  await panel.getByRole("checkbox", { name: /understand this reservation is pending staff approval/i }).check();
+  await expect(panel.getByRole("button", { name: "Review request" })).toBeEnabled();
 });
 
 test("booking summary panels show their existing empty states and action availability", async ({ page }) => {
@@ -466,37 +489,45 @@ test("booking summary panels show their existing empty states and action availab
 
   await page.goto("/catering/book");
   const cateringPanel = page.locator("#catering-mobile-details");
-  await expect(cateringPanel.getByText("Select a station package to begin your order.")).toBeVisible();
-  await expect(cateringPanel.locator(".catering-booking-header")).toContainText("0 stations");
+  const cateringEventPanel = page.locator(".catering-event-panel");
+  await expect(cateringEventPanel.getByText("Select a station package to begin your order.")).toBeVisible();
+  await expect(cateringEventPanel.locator(".catering-station-summary")).toContainText("0 stations");
   await expect(cateringPanel.locator(".catering-booking-price-summary")).toContainText("Total");
   await expect(cateringPanel.getByRole("button", { name: "Review request" })).toBeDisabled();
+  await expect(cateringPanel.getByText("Choose the event date and time.")).toBeVisible();
 });
 
-test("booking summaries use 24px sticky margins at desktop sizes and stack below the main form", async ({ page }) => {
+test("booking summaries use a sticky second column from tablet widths", async ({ page }) => {
   await mockApi(page);
   await page.goto("/catering/book");
 
   const cateringPanel = page.locator("#catering-mobile-details");
   const cateringAction = cateringPanel.getByRole("button", { name: "Review request" });
   for (const viewport of [
-    { width: 360, height: 640 },
-    { width: 768, height: 800 },
+    { width: 360, height: 800 },
+    { width: 768, height: 1024 },
     { width: 1000, height: 800 },
-    { width: 1280, height: 640 },
+    { width: 1280, height: 800 },
     { width: 1920, height: 1080 }
   ]) {
     await page.setViewportSize(viewport);
-    if (viewport.width <= 1000) {
-      await expect.poll(() => cateringPanel.evaluate((element) => getComputedStyle(element).position)).toBe("static");
+    await page.evaluate(() => window.scrollTo(0, 0));
+    if (viewport.width < 768) {
+      await expect.poll(() => cateringPanel.evaluate((element) => getComputedStyle(element).position)).toBe("fixed");
+      await expect(cateringPanel.getByRole("button", { name: "Expand booking summary" })).toBeVisible();
+      await cateringPanel.getByRole("button", { name: "Expand booking summary" }).click();
+      await expect(cateringAction).toBeVisible();
+      await expect(cateringAction).toBeInViewport();
+      await cateringPanel.getByRole("button", { name: "Collapse booking summary" }).click();
+    } else {
+      await expect.poll(() => cateringPanel.evaluate((element) => getComputedStyle(element).position)).toBe("sticky");
       await expect.poll(() => cateringPanel.evaluate((element) => {
         const grid = element.parentElement;
         return grid ? getComputedStyle(grid).gridTemplateColumns.split(" ").length : 0;
-      })).toBe(1);
-      await cateringAction.scrollIntoViewIfNeeded();
-    } else {
-      await expectPanelBounds(page, "#catering-mobile-details", viewport.height);
+      })).toBe(2);
+      await expect(cateringAction).toBeVisible();
+      await expect(cateringAction).toBeInViewport();
     }
-    await expect(cateringAction).toBeInViewport();
   }
 
   await page.goto("/reserve/book");
@@ -533,10 +564,11 @@ test("Catering booking selects package cards and prices add-ons from their quant
   await page.goto("/catering/book");
 
   const sushiStation = page.getByRole("button", { name: /50–60 pax/ });
+  const eventPanel = page.locator(".catering-event-panel");
   const tempuraStation = page.locator('button[aria-label^="Live tempura station"]');
   await sushiStation.click();
   await expect(sushiStation).toHaveAttribute("aria-pressed", "true");
-  await expect(page.locator("#catering-mobile-details")).toContainText("1 station");
+  await expect(eventPanel.locator(".catering-station-summary")).toContainText("1 station");
   await sushiStation.click();
   await expect(sushiStation).toHaveAttribute("aria-pressed", "false");
   await expect(page.getByRole("button", { name: "Add-ons", exact: true })).toBeDisabled();
@@ -556,9 +588,9 @@ test("Catering booking selects package cards and prices add-ons from their quant
 
   await tempuraStation.click();
   const summary = page.locator("#catering-mobile-details");
-  await expect(summary).toContainText("3 kg");
-  await expect(summary).toContainText("₱3,600.00");
-  await expect(summary).toContainText("Tempura Live");
+  await expect(eventPanel).toContainText("3 kg");
+  await expect(eventPanel).toContainText("₱3,600.00");
+  await expect(eventPanel).toContainText("Tempura Live");
   await expect(summary).toContainText("₱15,600.00");
   await expect(summary.getByRole("button", { name: /Pay 50% now|Pay in full/ })).toHaveCount(0);
 
@@ -572,12 +604,12 @@ test("Catering booking selects package cards and prices add-ons from their quant
   await expect(reopenedAddons.getByRole("button", { name: "Increase Tuna add-on quantity" })).toBeDisabled();
 
   await expect(tempuraStation).toBeVisible();
-  await expect(page.locator("#catering-mobile-details")).toContainText("Tempura Live");
+  await expect(eventPanel).toContainText("Tempura Live");
   await reopenedAddons.getByRole("button", { name: "Done" }).click();
   await page.getByRole("button", { name: "Add-ons", exact: true }).click();
   await page.getByRole("dialog", { name: "Add-ons" }).getByRole("checkbox", { name: "Tuna" }).uncheck();
   await page.getByRole("dialog", { name: "Add-ons" }).getByRole("button", { name: "Done" }).click();
-  await expect(page.locator("#catering-mobile-details")).not.toContainText("Tuna add-on");
+  await expect(eventPanel).not.toContainText("Tuna add-on");
 });
 
 test("Catering inclusions modal displays the loaded Sushi Station products", async ({ page }) => {
@@ -663,16 +695,18 @@ test("Whole Tuna is priced from 20 kg and cannot be mixed with station packages"
 
   await page.getByRole("button", { name: /Whole Tuna, 20-40 kg/ }).click();
   const quantity = page.locator('input[type="number"]').first();
+  const eventPanel = page.locator(".catering-event-panel");
   await expect(quantity).toHaveValue("20");
   await expect(page.locator("#catering-mobile-details")).toContainText("₱24,000.00");
-  await expect(page.locator("#catering-mobile-details")).toContainText("Not applicable");
+  await expect(eventPanel).toContainText("Not applicable");
 
+  await page.getByLabel("Event Date *").fill("2099-01-01");
   await page.getByLabel("Event Time *").fill("18:00");
   await page.getByLabel("Type of Event *").selectOption("Wedding");
   await page.getByRole("button", { name: /50–60 pax/ }).click();
   await page.getByRole("checkbox", { name: /understand this reservation is pending staff approval/i }).check();
-  await page.locator("#catering-mobile-details").getByRole("button", { name: "Review request" }).click();
-  await expect(page.getByRole("alert")).toContainText("Whole Tuna can only be booked by itself.");
+  await expect(page.locator("#catering-mobile-details").getByRole("button", { name: "Review request" })).toBeDisabled();
+  await expect(page.locator("#catering-mobile-details").getByRole("status")).toContainText("Whole Tuna can only be booked by itself.");
 });
 
 test("Catering submits the selected cash plan without taking payment and shows booking status", async ({ page }) => {
@@ -716,7 +750,7 @@ test("Catering 100% plan submits as full payment with no payment method", async 
   expect(bookingPayload).not.toHaveProperty("payment_method");
 });
 
-test("Catering summary panel keeps its body scrollable and footer visible", async ({ page }) => {
+test("Catering summary collapses on phones, expands accessibly, and stays in normal desktop flow", async ({ page }) => {
   await mockApi(page, cateringPackages);
   await page.goto("/catering/book");
 
@@ -727,25 +761,46 @@ test("Catering summary panel keeps its body scrollable and footer visible", asyn
   await addons.getByRole("checkbox", { name: "Tuna" }).check();
   await addons.getByRole("button", { name: "Done" }).click();
   const panel = page.locator("#catering-mobile-details");
+  const toggle = panel.getByRole("button", { name: "Expand booking summary" });
 
-  for (const viewport of viewportSizes) {
-    await page.setViewportSize(viewport);
-    await expectPanelBounds(page, "#catering-mobile-details", viewport.height);
-    await expect(panel.getByRole("button", { name: "Review request" })).toBeInViewport();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(toggle).toBeVisible();
+  await expect(panel.getByRole("button", { name: "Review request" })).toBeHidden();
+  await toggle.click();
+  const sheet = panel.getByRole("dialog", { name: "Price breakdown" });
+  await expect(sheet).toBeVisible();
+  await expect(sheet.getByText("Package subtotal")).toBeVisible();
+  await expect(sheet.getByText("Add-ons")).toBeVisible();
+  await expect(sheet.getByText("Required amount")).toBeVisible();
+  await expect(sheet.getByText("Remaining balance")).toBeVisible();
+  await expect(sheet.getByText("No payment is taken when you submit. Staff will contact you to arrange cash payment.")).toHaveCount(1);
 
-    const fit = await panel.evaluate((element) => {
-      const body = element.querySelector(".catering-booking-body");
-      const footer = element.querySelector(".catering-booking-actions");
-      return {
-        panelHeight: Math.round(element.getBoundingClientRect().height),
-        bodyScrollable: body ? body.scrollHeight >= body.clientHeight : false,
-        footerInside: Boolean(body && footer && footer.getBoundingClientRect().top >= body.getBoundingClientRect().bottom - 2)
-      };
-    });
+  const fiftyRadio = sheet.getByRole("radio", { name: /^50%/ });
+  await fiftyRadio.focus();
+  await fiftyRadio.press("ArrowRight");
+  await expect(sheet.getByRole("radio", { name: /^100%/ })).toBeChecked();
+  await expect(sheet.getByText("Nothing remains after this payment.")).toBeVisible();
+  await expect(panel.getByRole("button", { name: "Collapse booking summary" })).toContainText("Pay 100%");
 
-    expect(fit.panelHeight, JSON.stringify({ viewport, fit })).toBe(viewport.height - 48);
-    expect(fit.footerInside, JSON.stringify({ viewport, fit })).toBeTruthy();
-  }
+  await page.getByRole("button", { name: "Close booking summary" }).first().click({ position: { x: 8, y: 8 } });
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await expect(sheet).toBeHidden();
+  await panel.getByRole("button", { name: "Expand booking summary" }).click();
+  await sheet.evaluate((element) => {
+    const start = new Event("touchstart", { bubbles: true }) as TouchEvent;
+    Object.defineProperty(start, "touches", { value: [{ clientY: 100 }] });
+    element.dispatchEvent(start);
+    const end = new Event("touchend", { bubbles: true }) as TouchEvent;
+    Object.defineProperty(end, "changedTouches", { value: [{ clientY: 190 }] });
+    element.dispatchEvent(end);
+  });
+  await expect(sheet).toBeHidden();
+
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await expect.poll(() => panel.evaluate((element) => getComputedStyle(element).position)).toBe("sticky");
+  await expect(panel.getByRole("button", { name: "Review request" })).toBeDisabled();
+  await expect(panel.locator(".catering-booking-actions")).toBeVisible();
+  await expect(panel.locator(".catering-booking-body")).toHaveCount(0);
 });
 
 test("Catering inquiry shows per-kilogram add-ons and the fixed Tempura package", async ({ page }) => {
@@ -767,7 +822,7 @@ test("Catering inquiry shows per-kilogram add-ons and the fixed Tempura package"
   await expect(page.getByText(/custom quote/i)).toHaveCount(0);
 });
 
-test("Catering staff workspace is list-first with one state-based next action", async ({ page }) => {
+test("pending catering cards allow decline and payment without a separate review step", async ({ page }) => {
   await page.addInitScript(() => {
     localStorage.setItem("katana_token", "test-token");
     localStorage.setItem("katana_role", "admin");
@@ -782,15 +837,25 @@ test("Catering staff workspace is list-first with one state-based next action", 
   await page.goto("/staff/catering");
 
   await expect(page.getByRole("heading", { name: "Catering operations" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Review booking" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Review booking" })).toHaveCount(0);
+  const pendingCard = page.locator("article").filter({ hasText: "Pending Customer" });
+  await expect(pendingCard.getByRole("button", { name: "Decline request" })).toBeEnabled();
+  await expect(pendingCard.getByRole("button", { name: "Record payment" })).toBeEnabled();
+  await pendingCard.getByRole("button", { name: "View details" }).click();
+  const details = page.getByRole("dialog", { name: /CAT-PENDING-001/ });
+  await expect(details.getByRole("button", { name: "Decline request" })).toBeEnabled();
+  await expect(details.getByRole("button", { name: "Record payment" })).toBeEnabled();
+  await expect(details).not.toContainText(/review the booking and contact/i);
+  await details.getByRole("button", { name: "Close", exact: true }).click();
   await expect(page.getByRole("button", { name: "Start event" })).toBeVisible();
   await expect(page.getByRole("button", { name: "End event" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Record payment" }).first()).toBeDisabled();
 
   await page.getByRole("button", { name: "Needs approval" }).click();
   await expect(page.getByText("1 event", { exact: false })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Review booking" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Start event" })).toHaveCount(0);
+  const filteredPendingCard = page.locator("article").filter({ hasText: "Pending Customer" });
+  await expect(filteredPendingCard.getByRole("button", { name: "Decline request" })).toBeEnabled();
+  await expect(filteredPendingCard.getByRole("button", { name: "Record payment" })).toBeEnabled();
+  await expect(filteredPendingCard.getByRole("button", { name: "Start event" })).toHaveCount(0);
 
   await page.getByRole("button", { name: "Event calendar" }).click();
   await expect(page.getByRole("dialog", { name: "Catering event calendar" })).toContainText("Calendar is view-only.");
@@ -849,18 +914,6 @@ test("staff records a catering payment idempotently and keeps legacy payment his
       body: JSON.stringify({ reservations: [booking] })
     });
   });
-  await page.route("**/api/staff/catering/reservations/catering-pending/approve", async (route) => {
-    if (route.request().method() === "OPTIONS") {
-      await route.fulfill({ status: 204, headers: corsHeaders(route) });
-      return;
-    }
-    booking = { ...booking, inquiry: { status: "contacted" } };
-    await route.fulfill({
-      status: 200,
-      headers: { ...corsHeaders(route), "content-type": "application/json" },
-      body: JSON.stringify({ reservation: booking })
-    });
-  });
   await page.route("**/api/staff/catering/reservations/catering-pending/record-payment", async (route) => {
     if (route.request().method() === "OPTIONS") {
       await route.fulfill({ status: 204, headers: corsHeaders(route) });
@@ -869,7 +922,7 @@ test("staff records a catering payment idempotently and keeps legacy payment his
     paymentPayload = route.request().postDataJSON() as Record<string, unknown>;
     booking = {
       ...booking,
-      status: "confirmed",
+      status: "pending_approval",
       amount_due_to_confirm: 0,
       net_paid: 3000,
       downpayment_amount: 3000,
@@ -886,7 +939,7 @@ test("staff records a catering payment idempotently and keeps legacy payment his
           note: paymentPayload.note
         }
       ],
-      inquiry: { status: "confirmed" }
+      inquiry: { status: "pending" }
     };
     await route.fulfill({
       status: 200,
@@ -898,10 +951,6 @@ test("staff records a catering payment idempotently and keeps legacy payment his
   await page.goto("/staff/catering");
   await expect(page.getByRole("heading", { name: "Catering operations" })).toBeVisible();
   const recordButton = page.getByRole("button", { name: "Record payment" });
-  await expect(recordButton).toBeDisabled();
-  await expect(page.getByText("Review and contact the customer before recording payment.")).toBeVisible();
-  await page.getByRole("button", { name: "Review booking" }).click();
-  await page.getByRole("dialog").getByRole("button", { name: "Complete review" }).click();
   await expect(recordButton).toBeEnabled();
   await recordButton.click();
 
@@ -918,7 +967,8 @@ test("staff records a catering payment idempotently and keeps legacy payment his
   await dialog.getByRole("button", { name: "Confirm payment" }).click();
 
   await expect(dialog).toHaveCount(0);
-  await expect(page.getByText("Confirmed", { exact: true })).toBeVisible();
+  await expect(page.getByText("Pending Approval", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Approve request", exact: true })).toBeVisible();
   expect(paymentPayload).toMatchObject({
     amount: 2000,
     note: "Cash received at office"
@@ -926,6 +976,94 @@ test("staff records a catering payment idempotently and keeps legacy payment his
   expect(String(paymentPayload?.idempotency_key).length).toBeGreaterThanOrEqual(16);
   expect(paymentPayload).not.toHaveProperty("payment_method");
   expect(paymentPayload).not.toHaveProperty("staff_id");
+});
+
+test("staff can decline an unpaid pending catering request without completing review", async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem("katana_token", "test-token");
+    localStorage.setItem("katana_role", "admin");
+    localStorage.setItem("katana_user", JSON.stringify({
+      id: "test-admin",
+      email: "admin@example.test",
+      name: "Test Admin",
+      role: "admin"
+    }));
+  });
+  await mockApi(page, [], undefined, [{
+    ...staffCateringReservations[0],
+    can_decline: false
+  }]);
+
+  let declineRequest: Record<string, unknown> | null = null;
+  await page.route("**/api/staff/catering/reservations/catering-pending/decline", async (route) => {
+    declineRequest = route.request().postDataJSON() as Record<string, unknown>;
+    await route.fulfill({ json: { reservation: { status: "declined" } } });
+  });
+
+  await page.goto("/staff/catering");
+  const pendingCard = page.locator("article").filter({ hasText: "Pending Customer" });
+  await pendingCard.getByRole("button", { name: "Decline request" }).click();
+  const declineDialog = page.getByRole("dialog", { name: "Decline catering request" });
+  await expect(declineDialog).toBeVisible();
+  await declineDialog.getByLabel("Reason").fill("No availability");
+  await declineDialog.getByRole("button", { name: "Confirm decline" }).click();
+
+  expect(declineRequest).toEqual({ reason: "No availability" });
+});
+
+test("unpaid legacy downpayment fields do not hide pending decline or block recording payment", async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem("katana_token", "test-token");
+    localStorage.setItem("katana_role", "admin");
+    localStorage.setItem("katana_user", JSON.stringify({
+      id: "test-admin",
+      email: "admin@example.test",
+      name: "Test Admin",
+      role: "admin"
+    }));
+  });
+  await mockApi(page);
+
+  const legacyUnpaidBooking = {
+    ...staffCateringReservations[0],
+    net_paid: undefined,
+    recorded_amount: undefined,
+    downpayment_amount: 3000,
+    downpayment_status: "unpaid",
+    remaining_balance: undefined,
+    can_decline: false,
+    can_record_payment: undefined
+  };
+  await page.route("**/api/staff/catering/reservations", async (route) => {
+    const origin = route.request().headers().origin ?? "http://127.0.0.1:4173";
+    const headers = {
+      "access-control-allow-origin": origin,
+      "access-control-allow-credentials": "true",
+      "access-control-allow-methods": "GET, POST, PUT, DELETE, OPTIONS",
+      "access-control-allow-headers": "*"
+    };
+    if (route.request().method() === "OPTIONS") {
+      await route.fulfill({ status: 204, headers });
+      return;
+    }
+    await route.fulfill({
+      json: { reservations: [legacyUnpaidBooking] },
+      headers
+    });
+  });
+
+  await page.goto("/staff/catering");
+  const pendingCard = page.locator("article").filter({ hasText: "Pending Customer" });
+  await expect(pendingCard.getByRole("button", { name: "Decline request" })).toBeVisible();
+  await expect(pendingCard.getByRole("button", { name: "Record payment" })).toBeVisible();
+  await expect(pendingCard).toContainText("Recorded ₱0.00");
+
+  await pendingCard.getByRole("button", { name: "Record payment" }).click();
+  const paymentDialog = page.getByRole("dialog", { name: /Record payment/ });
+  await expect(paymentDialog).toContainText("Recorded");
+  await expect(paymentDialog).toContainText("₱0.00");
+  await expect(paymentDialog).not.toContainText(/needs review|review first/i);
+  await expect(paymentDialog.getByRole("button", { name: "Confirm payment" })).toBeEnabled();
 });
 
 test("legacy catering dashboard route redirects to the Phase 7 workspace", async ({ page }) => {

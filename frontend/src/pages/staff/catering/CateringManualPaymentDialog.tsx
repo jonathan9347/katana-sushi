@@ -45,11 +45,15 @@ export function CateringManualPaymentDialog({
   const { toast } = useToast();
 
   const total = Number(reservation?.total_price ?? reservation?.package_total ?? 0);
-  const recorded = Number(reservation?.net_paid ?? 0);
+  const recordedAmount = reservation?.recorded_amount ?? reservation?.net_paid;
+  const recorded = recordedAmount == null
+    ? reservation?.downpayment_status?.toLowerCase() === "paid"
+      ? Number(reservation.downpayment_amount ?? 0)
+      : 0
+    : Number(recordedAmount);
   const balance = Number(reservation?.remaining_balance ?? Math.max(total - recorded, 0));
-  const required = reservation?.required_payment_amount == null
-    ? null
-    : Number(reservation.required_payment_amount);
+  const requiredValue = reservation?.required_amount ?? reservation?.required_payment_amount;
+  const required = requiredValue == null ? null : Number(requiredValue);
   const dueToConfirm = reservation?.amount_due_to_confirm == null
     ? required == null ? null : Math.max(required - recorded, 0)
     : Number(reservation.amount_due_to_confirm);
@@ -58,8 +62,9 @@ export function CateringManualPaymentDialog({
     : reservation?.payment_plan_percent === 100 || reservation?.payment_plan === "full_payment"
       ? "100% plan"
       : "Legacy payment plan";
-  const reviewRequired = ["pending", "pending_approval"].includes(reservation?.status?.toLowerCase() ?? "") &&
-    reservation?.inquiry_status !== "contacted";
+  const pendingApproval = ["pending", "pending_approval"].includes(reservation?.status?.toLowerCase() ?? "");
+  const canRecordPayment = reservation?.can_record_payment
+    ?? (balance > 0 && ["pending", "pending_approval", "confirmed", "approved", "in_progress", "preparing", "pending_final_payment"].includes(reservation?.status?.toLowerCase() ?? ""));
 
   useEffect(() => {
     if (!open || !reservation?.id) return;
@@ -110,8 +115,8 @@ export function CateringManualPaymentDialog({
       });
       paymentRecorded = true;
       await onPaymentRecorded(response.data.reservation.status);
-      toast(response.data.reservation.status === "confirmed"
-        ? "Payment recorded. The booking is confirmed automatically."
+      toast(["pending", "pending_approval"].includes(response.data.reservation.status.toLowerCase())
+        ? "Payment recorded successfully. The booking still needs staff approval."
         : "Payment recorded successfully.");
       onClose();
     } catch (requestError) {
@@ -148,7 +153,7 @@ export function CateringManualPaymentDialog({
         <dl className="grid grid-cols-2 gap-3 rounded-lg bg-slate-50 p-4 text-sm sm:grid-cols-4">
           <div><dt className="text-xs font-semibold uppercase text-slate-500">Plan</dt><dd className="mt-1 font-bold">{planLabel}</dd></div>
           <div><dt className="text-xs font-semibold uppercase text-slate-500">Total</dt><dd className="mt-1 font-bold">{money(total)}</dd></div>
-          <div><dt className="text-xs font-semibold uppercase text-slate-500">Required</dt><dd className="mt-1 font-bold">{required == null ? "Needs review" : money(required)}</dd></div>
+          <div><dt className="text-xs font-semibold uppercase text-slate-500">Required</dt><dd className="mt-1 font-bold">{required == null ? "Unavailable" : money(required)}</dd></div>
           <div><dt className="text-xs font-semibold uppercase text-slate-500">Recorded</dt><dd className="mt-1 font-bold">{money(recorded)}</dd></div>
           <div className="col-span-2 sm:col-span-4">
             <dt className="text-xs font-semibold uppercase text-slate-500">Remaining balance</dt>
@@ -156,19 +161,19 @@ export function CateringManualPaymentDialog({
           </div>
         </dl>
 
-        {reviewRequired ? (
+        {required == null ? (
           <p className="rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900" role="status">
-            Review the booking and contact the customer before recording payment.
-          </p>
-        ) : required == null ? (
-          <p className="rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900" role="status">
-            This legacy booking has no recognized 50% or 100% plan. Review the booking before recording payment.
+            The required payment amount is unavailable. Refresh the booking details before recording a payment.
           </p>
         ) : (
           <p className="text-sm text-slate-600" role="status">
             {dueToConfirm != null && dueToConfirm > 0
-              ? `${money(dueToConfirm)} more is required to confirm. The booking confirms automatically when that amount is recorded.`
-              : "The confirmation amount has been met. Record any remaining balance here."}
+              ? pendingApproval
+                ? `${money(dueToConfirm)} more is required for approval. Payment does not approve the booking automatically.`
+                : `${money(dueToConfirm)} remains to reach the required amount.`
+              : pendingApproval
+                ? "The required amount has been met. Staff must approve the booking; any remaining balance can be recorded here."
+                : "The required amount has been met. Any remaining balance can be recorded here."}
           </p>
         )}
 
@@ -187,7 +192,7 @@ export function CateringManualPaymentDialog({
               onChange={(event) => setAmount(event.target.value)}
               className="h-11 rounded-md border border-slate-300 px-3 text-base outline-none focus:border-red-700 focus:ring-2 focus:ring-red-100"
               required
-              disabled={isSubmitting || balance <= 0 || required == null || reviewRequired}
+              disabled={isSubmitting || balance <= 0 || required == null || !canRecordPayment}
             />
           </label>
 
@@ -195,7 +200,7 @@ export function CateringManualPaymentDialog({
             <Button
               type="button"
               variant="outline"
-              disabled={isSubmitting || dueToConfirm == null || dueToConfirm <= 0 || reviewRequired}
+              disabled={isSubmitting || dueToConfirm == null || dueToConfirm <= 0 || !canRecordPayment}
               onClick={() => setAmount(dueToConfirm?.toFixed(2) ?? "")}
             >
               Required amount
@@ -203,7 +208,7 @@ export function CateringManualPaymentDialog({
             <Button
               type="button"
               variant="outline"
-              disabled={isSubmitting || balance <= 0 || required == null || reviewRequired}
+              disabled={isSubmitting || balance <= 0 || required == null || !canRecordPayment}
               onClick={() => setAmount(balance.toFixed(2))}
             >
               Remaining balance
@@ -224,7 +229,7 @@ export function CateringManualPaymentDialog({
 
           {error && <p className="text-sm font-semibold text-red-700" role="alert">{error}</p>}
 
-          <Button type="submit" className="w-full" disabled={isSubmitting || balance <= 0 || required == null || reviewRequired}>
+          <Button type="submit" className="w-full"           disabled={isSubmitting || balance <= 0 || required == null || !canRecordPayment}>
             {isSubmitting ? "Recording payment..." : "Confirm payment"}
           </Button>
         </form>

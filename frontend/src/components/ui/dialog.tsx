@@ -9,9 +9,10 @@ type DialogProps = {
   onClose: () => void;
   panelClassName?: string;
   overlayClassName?: string;
+  showCloseButton?: boolean;
 };
 
-export function Dialog({ open, title, children, onClose, panelClassName = "max-w-lg", overlayClassName = "" }: DialogProps) {
+export function Dialog({ open, title, children, onClose, panelClassName = "max-w-lg", overlayClassName = "", showCloseButton = true }: DialogProps) {
   const titleId = useId();
   const panelRef = useRef<HTMLDivElement>(null);
   const returnFocusRef = useRef<HTMLElement | null>(null);
@@ -75,9 +76,11 @@ export function Dialog({ open, title, children, onClose, panelClassName = "max-w
       >
         <div className="flex shrink-0 items-center justify-between border-b border-slate-200 px-5 py-4">
           <h2 id={titleId} className="text-base font-semibold text-slate-950">{title}</h2>
-          <Button aria-label="Close dialog" size="sm" variant="ghost" onClick={onClose}>
-            <X className="h-4 w-4" />
-          </Button>
+          {showCloseButton ? (
+            <Button aria-label="Close dialog" size="sm" variant="ghost" onClick={onClose}>
+              <X className="h-4 w-4" />
+            </Button>
+          ) : null}
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto p-5">{children}</div>
       </div>

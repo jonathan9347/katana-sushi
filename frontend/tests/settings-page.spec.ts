@@ -80,6 +80,7 @@ test("admin Settings has Users and Activity log tabs with one view at a time", a
 
   await expect(page.getByRole("heading", { name: "Settings", exact: true })).toBeVisible();
   await expect(page.getByText("ADMIN", { exact: true })).toBeVisible();
+  await expect(page.getByRole("tab", { name: "Printing", exact: true })).toHaveCount(0);
   await expect(page.getByRole("tab", { name: "Users", exact: true })).toHaveAttribute("aria-selected", "true");
   await expect(page.locator("body")).not.toContainText(/\bstaff\b/i);
   await expect(page.getByRole("heading", { name: "User management", exact: true })).toBeVisible();

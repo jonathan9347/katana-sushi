@@ -1,6 +1,8 @@
 import { KeyboardEvent, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { Link } from "react-router-dom";
 import { formatDate, humanizeEnum } from "../../../lib/display";
+import { getApiErrorMessage } from "../../../lib/errors";
 import {
   CartesianGrid,
   Line,
@@ -22,6 +24,7 @@ import {
   Crown,
   Minus,
   Package,
+  RefreshCw,
   ShoppingBag,
   TrendingDown,
   TrendingUp,
@@ -163,10 +166,12 @@ export default function AnalyticsPage() {
 
   const historyQuery = useQuery({
     queryKey: ["analytics", "inventory-history", days],
+    retry: false,
     queryFn: async () => {
       const fromDate = new Date(Date.now() - Number(days) * 24 * 60 * 60 * 1000);
       const response = await api.get<InventoryHistory>("/api/analytics/inventory-history", {
-        params: { from: fromDate.toISOString().slice(0, 10) }
+        params: { from: fromDate.toISOString().slice(0, 10) },
+        timeout: 30_000
       });
       return response.data;
     }
@@ -517,11 +522,29 @@ export default function AnalyticsPage() {
               </div>
             </div>
             <div className="analytics-history-chart">
-              {!historyQuery.data?.snapshots.length ? (
+              {historyQuery.isLoading ? (
+                <div className="analytics-empty-state" role="status">
+                  <strong>Loading inventory history…</strong>
+                </div>
+              ) : historyQuery.isError ? (
+                <div className="analytics-empty-state" role="alert">
+                  <strong>Unable to load inventory history</strong>
+                  <p>{getApiErrorMessage(historyQuery.error, "Check your connection and try again.")}</p>
+                  <button
+                    className="analytics-history-action"
+                    type="button"
+                    onClick={() => void historyQuery.refetch()}
+                    disabled={historyQuery.isFetching}
+                  >
+                    <RefreshCw size={14} aria-hidden="true" />
+                    {historyQuery.isFetching ? "Retrying…" : "Try again"}
+                  </button>
+                </div>
+              ) : !historyQuery.data?.snapshots.length ? (
                 <div className="analytics-empty-state">
                   <span><Archive size={22} /></span>
-                  <strong>No inventory history yet</strong>
-                  <p>Historical snapshots will appear as inventory changes are recorded.</p>
+                  <strong>No inventory history for this period</strong>
+                  <p>Inventory snapshots will appear here after stock changes are recorded.</p>
                 </div>
               ) : (
                 <ResponsiveContainer width="100%" height="100%">
@@ -530,7 +553,7 @@ export default function AnalyticsPage() {
                     <XAxis dataKey="date" tick={{ fontSize: 11, fill: "#77717A" }} axisLine={false} tickLine={false} />
                     <YAxis tick={{ fontSize: 11, fill: "#77717A" }} axisLine={false} tickLine={false} />
                     <Tooltip formatter={(value: number) => [money(value), "Inventory value"]} />
-                    <Line type="monotone" dataKey="totalValue" stroke="#9B1D20" strokeWidth={2.5} dot={false} activeDot={{ r: 4 }} />
+                    <Line type="monotone" dataKey="totalValue" stroke="#9B1D20" strokeWidth={2.5} dot={{ r: 4 }} activeDot={{ r: 5 }} />
                   </LineChart>
                 </ResponsiveContainer>
               )}
@@ -546,12 +569,33 @@ export default function AnalyticsPage() {
                   <p>Latest recorded material disposals</p>
                 </div>
               </div>
+              <Link className="analytics-history-action" to="/staff/inventory?view=waste">
+                Record waste
+              </Link>
             </div>
-            {!historyQuery.data?.wasteHistory.length ? (
+            {historyQuery.isLoading ? (
+              <div className="analytics-empty-state" role="status">
+                <strong>Loading waste history…</strong>
+              </div>
+            ) : historyQuery.isError ? (
+              <div className="analytics-empty-state" role="alert">
+                <strong>Unable to load waste history</strong>
+                <p>{getApiErrorMessage(historyQuery.error, "Check your connection and try again.")}</p>
+                <button
+                  className="analytics-history-action"
+                  type="button"
+                  onClick={() => void historyQuery.refetch()}
+                  disabled={historyQuery.isFetching}
+                >
+                  <RefreshCw size={14} aria-hidden="true" />
+                  {historyQuery.isFetching ? "Retrying…" : "Try again"}
+                </button>
+              </div>
+            ) : !historyQuery.data?.wasteHistory.length ? (
               <div className="analytics-empty-state analytics-waste-empty">
                 <span><Check size={22} /></span>
                 <strong>No waste records</strong>
-                <p>No waste records in this period.</p>
+                <p>No waste disposals were recorded in this period. Use Record waste to add a disposal.</p>
               </div>
             ) : (
               <div className="analytics-waste-table-wrap">

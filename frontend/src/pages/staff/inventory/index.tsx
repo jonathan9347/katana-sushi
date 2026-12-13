@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { ClipboardList, Package, ReceiptText } from "lucide-react";
 import { SectionNavTab } from "../../../components/layout/SectionNav";
 import BatchManagement from "./BatchManagement";
@@ -32,8 +32,14 @@ function getStoredRole(): StaffRole {
 }
 
 export default function InventoryPage({ readOnly = false }: { readOnly?: boolean }) {
+  const [searchParams, setSearchParams] = useSearchParams();
   const [activeTab, setActiveTab] = useState<InventoryTab>("stock");
-  const [stockView, setStockView] = useState<StockView>("materials");
+  const [stockView, setStockView] = useState<StockView>(() => {
+    const requestedView = searchParams.get("view");
+    return requestedView === "batches" || requestedView === "waste" || requestedView === "menu-products" || requestedView === "yield"
+      ? requestedView
+      : "materials";
+  });
   const [materialsStockFilter, setMaterialsStockFilter] = useState<MaterialsStockFilter>("all");
   const [batchesExpiringOnly, setBatchesExpiringOnly] = useState(false);
   const [wastePreload, setWastePreload] = useState<{
@@ -46,6 +52,16 @@ export default function InventoryPage({ readOnly = false }: { readOnly?: boolean
   const role = getStoredRole();
   const allowed = role === "admin" || role === "inventory_manager" || (readOnly && role === "chef");
   const visibleTabs = readOnly ? tabs.filter((tab) => tab.id === "stock") : tabs;
+
+  function selectStockView(view: StockView) {
+    setStockView(view);
+    setSearchParams((current) => {
+      const next = new URLSearchParams(current);
+      next.delete("view");
+      return next;
+    }, { replace: true });
+    if (view !== "waste") setWastePreload(null);
+  }
 
   const handleQuickDispose = (batch: MaterialBatch) => {
     setActiveTab("stock");
@@ -111,12 +127,7 @@ export default function InventoryPage({ readOnly = false }: { readOnly?: boolean
                 type="button"
                 aria-current={stockView === view ? "page" : undefined}
                 className={`inventory-stock-tab ${stockView === view ? "is-active" : ""}`}
-                onClick={() => {
-                  setStockView(view);
-                  if (view !== "waste") {
-                    setWastePreload(null);
-                  }
-                }}
+                onClick={() => selectStockView(view)}
               >
                 {label}
               </button>

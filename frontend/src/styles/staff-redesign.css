@@ -101,7 +101,10 @@
 .staff-details-kpis strong{font-size:18px;font-weight:700;color:#1c2030}
 .staff-details-full-width{grid-column:1/-1}
 .staff-details-card{min-width:0;border:1px solid #f1ebeb;border-radius:16px;background:#fff;padding:18px 20px}
-.staff-details-footer{flex:none;border-top:1px solid #f1ebeb;background:#fff;padding:12px 24px}
+.staff-details-footer{position:sticky;bottom:0;z-index:4;flex:none;border-top:1px solid #f1ebeb;background:#fff;padding:12px 24px}
+.staff-details-footer-row{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.staff-details-footer-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px}
+.staff-details-footer-hint{margin:0 0 8px;color:#7a4b09;font-size:12px;font-weight:700}
 .staff-payment-reference{display:block;max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .staff-timeline-list{display:flex;flex-direction:column;gap:16px;margin:0;padding:0;list-style:none}
 .staff-timeline-step{position:relative;display:flex;min-height:42px;align-items:flex-start;gap:14px;padding-left:36px}
@@ -135,6 +138,9 @@
   .staff-details-kpis{grid-template-columns:1fr}
   .staff-details-full-width{grid-column:auto}
   .staff-details-footer{padding:12px 16px}
+  .staff-details-footer-row{align-items:stretch}
+  .staff-details-footer-actions{flex:1}
+  .staff-details-footer-actions button{flex:1 1 auto}
   .staff-reservations-page [aria-label="Reservation attention"]{grid-template-columns:1fr!important}
   .staff-reservation-filters{flex-wrap:wrap}
   .staff-photo-grid{grid-template-columns:1fr}

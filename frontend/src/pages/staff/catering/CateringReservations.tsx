@@ -45,13 +45,21 @@ type RawCateringReservation = {
   payment_plan?: string;
   payment_plan_percent?: number | null;
   required_payment_amount?: number | null;
+  required_amount?: number | null;
   amount_due_to_confirm?: number | null;
   net_paid?: number;
+  recorded_amount?: number;
   downpayment_amount?: number;
   downpayment_status?: string;
   remaining_balance?: number;
   final_payment_status?: string;
   payment_status?: string;
+  can_decline?: boolean;
+  can_record_payment?: boolean;
+  can_approve?: boolean;
+  can_cancel?: boolean;
+  can_start?: boolean;
+  can_end?: boolean;
   payment_history?: PaymentHistoryItem[];
   status: string;
   headcount: number;
@@ -86,12 +94,20 @@ type CateringReservation = {
   payment_plan?: string;
   payment_plan_percent?: number | null;
   required_payment_amount?: number | null;
+  required_amount?: number | null;
   amount_due_to_confirm?: number | null;
   net_paid?: number;
+  recorded_amount?: number;
   downpayment_amount?: number;
   downpayment_status?: string;
   remaining_balance?: number;
   payment_status?: string;
+  can_decline?: boolean;
+  can_record_payment?: boolean;
+  can_approve?: boolean;
+  can_cancel?: boolean;
+  can_start?: boolean;
+  can_end?: boolean;
   payment_history?: PaymentHistoryItem[];
   special_requests?: string | null;
   event_type?: string | null;
@@ -101,6 +117,29 @@ type CateringReservation = {
   venue_type?: string | null;
   inquiry_status?: string | null;
 };
+
+type CateringPaymentAmounts = {
+  recorded_amount?: number | null;
+  net_paid?: number | null;
+  downpayment_amount?: number | null;
+  downpayment_status?: string | null;
+};
+
+function recordedPaymentAmount(reservation: CateringPaymentAmounts) {
+  const recorded = reservation.recorded_amount ?? reservation.net_paid;
+  if (recorded != null) return Math.max(0, Number(recorded) || 0);
+  return reservation.downpayment_status?.toLowerCase() === "paid"
+    ? Math.max(0, Number(reservation.downpayment_amount) || 0)
+    : 0;
+}
+
+function hasRecordedPayment(reservation: CateringReservation) {
+  return recordedPaymentAmount(reservation) > 0 ||
+    (reservation.payment_history ?? []).some((payment) =>
+      Number(payment.amount) > 0 &&
+      !["refund", "refund_downpayment", "cancellation"].includes(payment.payment_stage.toLowerCase())
+    );
+}
 
 function badgeClass(status: string) {
   switch (status) {
@@ -153,8 +192,8 @@ export default function CateringReservations() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [paymentTarget, setPaymentTarget] = useState<CateringReservation | null>(null);
   const [paymentPrefillAmount, setPaymentPrefillAmount] = useState<number | undefined>();
-  const [approvalTarget, setApprovalTarget] = useState<CateringReservation | null>(null);
-  const [mobilizationFeeInput, setMobilizationFeeInput] = useState("0");
+  const [declineTarget, setDeclineTarget] = useState<CateringReservation | null>(null);
+  const [declineReason, setDeclineReason] = useState("Declined by staff.");
   const [cancelTarget, setCancelTarget] = useState<CateringReservation | null>(null);
   const [cancelReason, setCancelReason] = useState("");
   const [completionTarget, setCompletionTarget] = useState<CateringReservation | null>(null);
@@ -187,11 +226,19 @@ export default function CateringReservations() {
       payment_plan: reservation.payment_plan,
       payment_plan_percent: reservation.payment_plan_percent,
       required_payment_amount: reservation.required_payment_amount,
+      required_amount: reservation.required_amount ?? reservation.required_payment_amount,
       amount_due_to_confirm: reservation.amount_due_to_confirm,
       net_paid: reservation.net_paid,
+      recorded_amount: recordedPaymentAmount(reservation),
       downpayment_amount: reservation.downpayment_amount,
       downpayment_status: reservation.downpayment_status,
       remaining_balance: reservation.remaining_balance,
+      can_decline: reservation.can_decline,
+      can_record_payment: reservation.can_record_payment,
+      can_approve: reservation.can_approve,
+      can_cancel: reservation.can_cancel,
+      can_start: reservation.can_start,
+      can_end: reservation.can_end,
       payment_status: reservation.payment_status ?? reservation.final_payment_status,
       payment_history: reservation.payment_history ?? [],
       special_requests: reservation.inquiry?.message ?? null,
@@ -245,7 +292,33 @@ export default function CateringReservations() {
     Number(reservation.remaining_balance ?? 0) > 0
   );
   function hasOpenPayment(reservation: CateringReservation) {
-    return (reservation.remaining_balance ?? 0) > 0;
+    const recorded = recordedPaymentAmount(reservation);
+    const balance = reservation.remaining_balance == null
+      ? Number(reservation.total_price ?? reservation.package_total ?? 0) - recorded
+      : Number(reservation.remaining_balance);
+    return balance > 0;
+  }
+
+  function canRecordPayment(reservation: CateringReservation) {
+    return reservation.can_record_payment ?? (
+      hasOpenPayment(reservation) &&
+      ["pending", "pending_approval", "confirmed", "approved", "in_progress", "preparing", "pending_final_payment"].includes(reservation.status)
+    );
+  }
+
+  function canDeclineRequest(reservation: CateringReservation) {
+    return ["pending", "pending_approval"].includes(reservation.status.trim().toLowerCase()) &&
+      !hasRecordedPayment(reservation);
+  }
+
+  function canApproveRequest(reservation: CateringReservation) {
+    const recorded = recordedPaymentAmount(reservation);
+    const required = reservation.required_amount ?? reservation.required_payment_amount;
+    return reservation.can_approve ?? (
+      ["pending", "pending_approval"].includes(reservation.status) &&
+      required != null &&
+      recorded >= Number(required)
+    );
   }
 
   function shiftMonth(delta: number) {
@@ -256,7 +329,6 @@ export default function CateringReservations() {
     setDrawerOpen(false);
     setPaymentTarget(null);
     setPaymentPrefillAmount(undefined);
-    setApprovalTarget(null);
     setCancelTarget(null);
     setCompletionTarget(null);
     setActiveReservation(null);
@@ -266,43 +338,33 @@ export default function CateringReservations() {
     closeReservationPanels();
   };
 
-  async function handleApprove() {
-    if (!approvalTarget) return;
-    const mobilizationFee = Number(mobilizationFeeInput.trim());
-    if (!mobilizationFeeInput.trim() || !Number.isFinite(mobilizationFee) || mobilizationFee < 0 || mobilizationFee > 1_000_000) {
-      toast("Enter a fee between ₱0 and ₱1,000,000.");
-      return;
-    }
-    setActionLoading((current) => ({ ...current, [approvalTarget.id]: true }));
+  async function handleApprove(reservation: CateringReservation) {
+    if (actionLoading[reservation.id]) return;
+    setActionLoading((current) => ({ ...current, [reservation.id]: true }));
     try {
-      await api.put(`/api/staff/catering/reservations/${approvalTarget.id}/approve`, {
-        mobilization_fee: mobilizationFee,
-        mobilizationFee: mobilizationFee,
-        amount: mobilizationFee
-      });
-      console.log("SUCCESS TRIGGERED", { action: "approve", reservationId: approvalTarget.id });
-      await query.refetch();
-      console.log("CLOSING DRAWER", { action: "approve", reservationId: approvalTarget.id });
-      closeReservationPanels();
-      toast("Booking reviewed. Staff will contact the customer to arrange cash payment.");
+      await api.put(`/api/staff/catering/reservations/${reservation.id}/approve`);
+      const refreshed = await query.refetch();
+      const updated = refreshed.data?.find((item) => item.id === reservation.id);
+      if (updated && activeReservation?.id === reservation.id) {
+        setActiveReservation(toCateringReservation(updated));
+      }
+      toast("Catering request approved.");
     } catch (error) {
       toast(getApiErrorMessage(error, "Unable to approve the catering reservation."));
     } finally {
-      setActionLoading((current) => ({ ...current, [approvalTarget.id]: false }));
+      setActionLoading((current) => ({ ...current, [reservation.id]: false }));
     }
   }
 
   async function handleDecline(reservation: CateringReservation) {
-    const reason = window.prompt("Why is this catering request being declined?");
-    if (!reason?.trim()) return;
+    const reason = declineReason.trim() || "Declined by staff.";
     setActionLoading((current) => ({ ...current, [reservation.id]: true }));
     try {
-      await api.put(`/api/staff/catering/reservations/${reservation.id}/decline`, { reason: reason.trim() });
-      console.log("SUCCESS TRIGGERED", { action: "decline", reservationId: reservation.id });
+      await api.put(`/api/staff/catering/reservations/${reservation.id}/decline`, { reason });
       await query.refetch();
-      console.log("CLOSING DRAWER", { action: "decline", reservationId: reservation.id });
+      setDeclineTarget(null);
       closeReservationPanels();
-      if (Number(reservation.downpayment_amount ?? 0) > 0) {
+      if (recordedPaymentAmount(reservation) > 0) {
         toast("Request declined. Any refund must be handled manually.");
       } else {
         toast("Catering request declined successfully.");
@@ -422,7 +484,7 @@ export default function CateringReservations() {
     const totalPaid = history.length > 0
       ? Math.max(history.reduce((sum, payment) =>
           sum + (payment.payment_stage.toLowerCase() === "forfeited_fee" ? 0 : Number(payment.amount ?? 0)), 0), 0)
-      : Number(activeReservation.downpayment_amount ?? 0);
+      : recordedPaymentAmount(activeReservation);
     const total = Number(activeReservation.total_price ?? activeReservation.package_total ?? 0);
     const remainingBalance = Number(activeReservation.remaining_balance ?? Math.max(total - totalPaid, 0));
     const started = printReceiptDocument({
@@ -454,68 +516,57 @@ export default function CateringReservations() {
     ? [
         ...(["pending", "pending_approval"].includes(activeReservation.status)
           ? [
-              {
-                label: "Review booking",
+              ...(canDeclineRequest(activeReservation) ? [{
+                label: "Decline request",
                 onClick: () => {
-                  setMobilizationFeeInput("0");
-                  setApprovalTarget(activeReservation);
+                  setDeclineReason("Declined by staff.");
+                  setDeclineTarget(activeReservation);
                 },
-                variant: "default" as const,
-                disabled: actionLoading[activeReservation.id]
-              },
-              {
-                label: "Reject request",
-                onClick: () => void handleDecline(activeReservation),
                 variant: "outline" as const,
                 disabled: actionLoading[activeReservation.id]
-              }
+              }] : []),
+              ...(canApproveRequest(activeReservation) ? [{
+                label: "Approve request",
+                onClick: () => void handleApprove(activeReservation),
+                variant: "default" as const,
+                disabled: actionLoading[activeReservation.id]
+              }] : []),
+              ...(canRecordPayment(activeReservation) ? [{
+                label: "Record payment",
+                onClick: () => openPaymentDialog(activeReservation),
+                variant: "outline" as const,
+                disabled: actionLoading[activeReservation.id]
+              }] : [])
             ]
           : []),
-        ...(hasOpenPayment(activeReservation) && ["pending", "pending_approval", "confirmed", "approved", "in_progress", "preparing", "pending_final_payment"].includes(activeReservation.status)
+        ...(hasOpenPayment(activeReservation) && !["pending", "pending_approval"].includes(activeReservation.status) && ["confirmed", "approved", "in_progress", "preparing", "pending_final_payment"].includes(activeReservation.status)
           ? [{
               label: "Record payment",
               onClick: () => {
                 openPaymentDialog(activeReservation);
               },
               variant: "outline" as const,
-              disabled: actionLoading[activeReservation.id] || (
-                ["pending", "pending_approval"].includes(activeReservation.status) &&
-                activeReservation.inquiry_status !== "contacted"
-              )
+              disabled: actionLoading[activeReservation.id] || !canRecordPayment(activeReservation)
             }]
           : []),
-        ...(["pending", "pending_approval"].includes(activeReservation.status)
+        ...(["confirmed", "approved"].includes(activeReservation.status)
           ? [{
-              label: "Confirm booking — automatic after required payment",
-              onClick: () => undefined,
-              variant: "outline" as const,
-              disabled: true
-            }]
-          : []),
-        ...(["pending", "pending_approval", "confirmed", "approved"].includes(activeReservation.status)
-          ? [{
-              label: ["confirmed", "approved"].includes(activeReservation.status)
-                ? "Start event"
-                : "Start event — confirm booking first",
+              label: "Start event",
               onClick: () => void handleStart(activeReservation),
               variant: "outline" as const,
-              disabled: actionLoading[activeReservation.id] || !["confirmed", "approved"].includes(activeReservation.status)
+              disabled: actionLoading[activeReservation.id] || activeReservation.can_start === false
             }]
           : []),
-        ...(["pending", "pending_approval", "confirmed", "approved", "in_progress", "preparing", "pending_final_payment"].includes(activeReservation.status)
+        ...(["in_progress", "preparing", "pending_final_payment"].includes(activeReservation.status)
           ? [{
-              label: ["in_progress", "preparing", "pending_final_payment"].includes(activeReservation.status)
-                ? hasOpenPayment(activeReservation)
-                  ? `End event — balance of ${formatMoney(Number(activeReservation.remaining_balance ?? 0))} must be paid first`
-                  : "End event"
-                : "End event — start the event first",
+              label: "End event",
               onClick: () => void handleComplete(activeReservation),
               variant: "danger" as const,
               disabled: actionLoading[activeReservation.id] ||
-                !["in_progress", "preparing", "pending_final_payment"].includes(activeReservation.status)
+                activeReservation.can_end === false
             }]
           : []),
-        ...((["pending", "pending_approval", "confirmed", "approved", "in_progress", "preparing", "pending_final_payment"].includes(activeReservation.status))
+        ...(["confirmed", "approved"].includes(activeReservation.status)
           ? [
               {
                 label: "Cancel event",
@@ -644,8 +695,8 @@ export default function CateringReservations() {
                           <div className="pt-1">
                             <div className="mb-2 grid gap-1 text-[11px] font-semibold text-slate-600 sm:grid-cols-2">
                               <span>{paymentPlanLabel(reservation)} · Total {formatMoney(Number(reservation.total_price ?? 0))}</span>
-                              <span>Required {reservation.required_payment_amount == null ? "Needs staff review" : formatMoney(Number(reservation.required_payment_amount))}</span>
-                              <span>Recorded {formatMoney(Number(reservation.net_paid ?? reservation.downpayment_amount ?? 0))}</span>
+                              <span>Required {(reservation.required_amount ?? reservation.required_payment_amount) == null ? "Unavailable for legacy plan" : formatMoney(Number(reservation.required_amount ?? reservation.required_payment_amount))}</span>
+                              <span>Recorded {formatMoney(recordedPaymentAmount(reservation))}</span>
                               <span>Balance {formatMoney(Number(reservation.remaining_balance ?? 0))}</span>
                             </div>
                             <div className="h-2 overflow-hidden rounded-full bg-slate-200">
@@ -659,35 +710,46 @@ export default function CateringReservations() {
                             View details
                           </Button>
                           {["pending", "pending_approval"].includes(reservation.status) ? (
-                            <Button
-                              size="sm"
-                              onClick={(event) => {
-                                event.stopPropagation();
-                                setMobilizationFeeInput("0");
-                                setApprovalTarget(reservation);
-                              }}
-                              disabled={actionLoading[reservation.id]}
-                            >
-                              {actionLoading[reservation.id] ? "Processing..." : "Review booking"}
-                            </Button>
-                          ) : null}
-                          {["pending", "pending_approval"].includes(reservation.status) && hasOpenPayment(reservation) ? (
                             <>
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                onClick={(event) => {
-                                  event.stopPropagation();
-                                  openPaymentDialog(reservation);
-                                }}
-                                disabled={actionLoading[reservation.id] || reservation.inquiry_status !== "contacted"}
-                                title={reservation.inquiry_status !== "contacted" ? "Review the booking and contact the customer first." : undefined}
-                              >
-                                Record payment
-                              </Button>
-                              {reservation.inquiry_status !== "contacted" && (
-                                <span className="text-xs text-slate-600">Review and contact the customer before recording payment.</span>
-                              )}
+                              {canDeclineRequest(reservation) ? (
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  onClick={(event) => {
+                                    event.stopPropagation();
+                                    setDeclineReason("Declined by staff.");
+                                    setDeclineTarget(reservation);
+                                  }}
+                                  disabled={actionLoading[reservation.id]}
+                                >
+                                  Decline request
+                                </Button>
+                              ) : null}
+                              {canApproveRequest(reservation) ? (
+                                <Button
+                                  size="sm"
+                                  onClick={(event) => {
+                                    event.stopPropagation();
+                                    void handleApprove(reservation);
+                                  }}
+                                  disabled={actionLoading[reservation.id]}
+                                >
+                                  {actionLoading[reservation.id] ? "Approving..." : "Approve request"}
+                                </Button>
+                              ) : null}
+                              {canRecordPayment(reservation) ? (
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  onClick={(event) => {
+                                    event.stopPropagation();
+                                    openPaymentDialog(reservation);
+                                  }}
+                                  disabled={actionLoading[reservation.id]}
+                                >
+                                  Record payment
+                                </Button>
+                              ) : null}
                             </>
                           ) : null}
                           {reservation.status === "confirmed" ? (
@@ -811,15 +873,12 @@ export default function CateringReservations() {
           </Button>
         )}
         helperText={activeReservation ? (
-          ["pending", "pending_approval"].includes(activeReservation.status) &&
-          activeReservation.inquiry_status !== "contacted"
-            ? "Review this booking and contact the customer before recording payment."
-            : ["in_progress", "preparing", "pending_final_payment"].includes(activeReservation.status) &&
-              hasOpenPayment(activeReservation)
-              ? `Balance of ${formatMoney(Number(activeReservation.remaining_balance ?? 0))} must be paid before ending the event.`
-              : ["confirmed", "approved"].includes(activeReservation.status)
-                ? "The booking is confirmed. The event can start now; record any remaining balance before ending it."
-                : undefined
+          ["in_progress", "preparing", "pending_final_payment"].includes(activeReservation.status) &&
+          hasOpenPayment(activeReservation)
+            ? `Balance of ${formatMoney(Number(activeReservation.remaining_balance ?? 0))} must be paid before ending the event.`
+            : ["confirmed", "approved"].includes(activeReservation.status)
+              ? "The booking is confirmed. The event can start now; record any remaining balance before ending it."
+              : undefined
         ) : undefined}
         body={activeReservation ? (
           <div className="grid gap-4">
@@ -827,12 +886,12 @@ export default function CateringReservations() {
               <h3 className="font-bold text-slate-900">Payment summary</h3>
               <p>Plan: <strong>{paymentPlanLabel(activeReservation)}</strong></p>
               <p>Total: <strong>{formatMoney(Number(activeReservation.total_price ?? 0))}</strong></p>
-              <p>Required: <strong>{activeReservation.required_payment_amount == null ? "Needs staff review" : formatMoney(Number(activeReservation.required_payment_amount))}</strong></p>
-              <p>Recorded: <strong>{formatMoney(Number(activeReservation.net_paid ?? activeReservation.downpayment_amount ?? 0))}</strong></p>
+              <p>Required: <strong>{(activeReservation.required_amount ?? activeReservation.required_payment_amount) == null ? "Unavailable for legacy plan" : formatMoney(Number(activeReservation.required_amount ?? activeReservation.required_payment_amount))}</strong></p>
+              <p>Recorded: <strong>{formatMoney(recordedPaymentAmount(activeReservation))}</strong></p>
               <p>Balance: <strong>{formatMoney(Number(activeReservation.remaining_balance ?? 0))}</strong></p>
               {["pending", "pending_approval"].includes(activeReservation.status) && (
                 <p className="font-semibold text-amber-800" role="status">
-                  Confirmation happens automatically when the required plan amount has been recorded.
+                  Staff approval is still required after the payment-plan amount is reached.
                 </p>
               )}
             </section>
@@ -862,6 +921,44 @@ export default function CateringReservations() {
               </Button>
               <Button variant="danger" onClick={() => void handleCancel(cancelTarget)} disabled={actionLoading[cancelTarget.id] || !cancelReason.trim()}>
                 {actionLoading[cancelTarget.id] ? "Cancelling..." : "Confirm cancellation"}
+              </Button>
+            </div>
+          </div>
+        ) : null}
+      </Dialog>
+
+      <Dialog
+        open={Boolean(declineTarget)}
+        title="Decline catering request"
+        onClose={() => {
+          if (!declineTarget || !actionLoading[declineTarget.id]) setDeclineTarget(null);
+        }}
+        panelClassName="max-w-xl"
+      >
+        {declineTarget ? (
+          <div className="grid gap-4">
+            <p className="text-sm text-slate-700">
+              Decline {declineTarget.reference} for {declineTarget.customer_name}? This cannot be undone.
+            </p>
+            <label className="grid gap-1 text-sm font-semibold text-slate-700">
+              Reason
+              <textarea
+                className="min-h-20 rounded-md border border-slate-300 px-3 py-2 text-sm"
+                value={declineReason}
+                onChange={(event) => setDeclineReason(event.target.value)}
+                maxLength={500}
+              />
+            </label>
+            <div className="flex justify-end gap-2">
+              <Button variant="outline" onClick={() => setDeclineTarget(null)} disabled={actionLoading[declineTarget.id]}>
+                Keep request
+              </Button>
+              <Button
+                variant="danger"
+                onClick={() => void handleDecline(declineTarget)}
+                disabled={actionLoading[declineTarget.id]}
+              >
+                {actionLoading[declineTarget.id] ? "Declining..." : "Confirm decline"}
               </Button>
             </div>
           </div>
@@ -905,54 +1002,6 @@ export default function CateringReservations() {
               )}
               <Button variant="danger" onClick={() => void confirmComplete()} disabled={actionLoading[completionTarget.id] || hasOpenPayment(completionTarget)}>
                 {actionLoading[completionTarget.id] ? "Processing..." : "Confirm completion"}
-              </Button>
-            </div>
-          </div>
-        )}
-      </Dialog>
-
-      <Dialog
-        open={Boolean(approvalTarget)}
-        title={`Review catering booking${approvalTarget ? `: ${shortRef(approvalTarget.reference)}` : ""}`}
-        onClose={() => {
-          if (!approvalTarget || !actionLoading[approvalTarget.id]) setApprovalTarget(null);
-        }}
-      >
-        {approvalTarget && (
-          <div className="grid gap-4 text-sm text-slate-700">
-            <div className="rounded-md bg-slate-50 p-4">
-              <p className="font-semibold text-slate-950">{approvalTarget.customer_name}</p>
-              <p>Total: {formatMoney(Number(approvalTarget.total_price ?? 0))}</p>
-              <p>Plan: {paymentPlanLabel(approvalTarget)}</p>
-              <p>Required to confirm: {approvalTarget.required_payment_amount == null ? "Needs staff review" : formatMoney(Number(approvalTarget.required_payment_amount))}</p>
-              <p>Recorded: {formatMoney(Number(approvalTarget.net_paid ?? 0))}</p>
-            </div>
-            <label className="grid gap-2 font-medium text-slate-800">
-              Mobilization fee (PHP)
-              <input
-                type="number"
-                min="0"
-                max="1000000"
-                step="0.01"
-                value={mobilizationFeeInput}
-                onChange={(event) => setMobilizationFeeInput(event.target.value)}
-                className="h-10 rounded-md border border-slate-300 px-3"
-                aria-label="Mobilization fee in PHP"
-              />
-            </label>
-            <p className="text-xs text-slate-500">
-              Review and contact the customer outside the system to arrange cash payment. Enter 0 if no mobilization fee applies.
-            </p>
-            <div className="flex justify-end gap-2">
-              <Button
-                variant="outline"
-                onClick={() => setApprovalTarget(null)}
-                disabled={actionLoading[approvalTarget.id]}
-              >
-                Cancel
-              </Button>
-              <Button onClick={() => void handleApprove()} disabled={actionLoading[approvalTarget.id]}>
-                {actionLoading[approvalTarget.id] ? "Saving review..." : "Complete review"}
               </Button>
             </div>
           </div>

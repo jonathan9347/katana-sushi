@@ -16,6 +16,8 @@ type ModalAction = {
   onClick: () => void;
   variant?: "default" | "outline" | "ghost" | "danger";
   disabled?: boolean;
+  loadingLabel?: string;
+  className?: string;
 };
 
 export type ReservationDetailsModalProps = {
@@ -23,20 +25,30 @@ export type ReservationDetailsModalProps = {
   title: string;
   reservation: ReservationReceiptData | null;
   actions?: React.ReactNode | ModalAction[];
+  actionsLoading?: boolean;
+  footerHint?: string;
   onPaymentRecorded?: () => Promise<void> | void;
   readOnly?: boolean;
 
   onClose: () => void;
 };
 
-function renderActions(actions: ReservationDetailsModalProps["actions"]) {
+function renderActions(actions: ReservationDetailsModalProps["actions"], actionsLoading: boolean) {
   if (!Array.isArray(actions)) {
     return actions;
   }
 
   return actions.map((action) => (
-    <Button key={action.label} type="button" variant={action.variant ?? "default"} onClick={action.onClick} disabled={action.disabled}>
-      {action.label}
+    <Button
+      key={action.label}
+      type="button"
+      variant={action.variant ?? "default"}
+      className={`!h-11 ${action.className ?? ""}`}
+      onClick={action.onClick}
+      disabled={action.disabled || actionsLoading}
+      aria-busy={actionsLoading || undefined}
+    >
+      {actionsLoading && action.loadingLabel ? action.loadingLabel : action.label}
     </Button>
   ));
 }
@@ -56,7 +68,7 @@ const detailTabs = [
 ] as const;
 type DetailTab = typeof detailTabs[number]["id"];
 
-export function ReservationDetailsModal({ open, title, reservation, actions, onPaymentRecorded, readOnly = false, onClose }: ReservationDetailsModalProps) {
+export function ReservationDetailsModal({ open, title, reservation, actions, actionsLoading = false, footerHint, onPaymentRecorded, readOnly = false, onClose }: ReservationDetailsModalProps) {
   const [activeTab, setActiveTab] = useState<DetailTab>("overview");
   const bodyRef = useRef<HTMLDivElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -71,7 +83,14 @@ export function ReservationDetailsModal({ open, title, reservation, actions, onP
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const remainingBalance = Number(reservation?.remaining_balance ?? 0);
+  const paidAmount = reservation?.recorded_amount ?? reservation?.net_paid;
+  const legacyDownpayment = paidAmount == null && reservation?.downpayment_status?.toLowerCase() === "paid"
+    ? Number(reservation.downpayment_amount ?? 0)
+    : 0;
+  const remainingBalance = Number(
+    reservation?.remaining_balance ??
+    Math.max(Number(reservation?.total_price ?? reservation?.package_total ?? 0) - Number(paidAmount ?? legacyDownpayment), 0)
+  );
   const paymentStatus = reservation?.payment_status ?? reservation?.final_payment_status ?? "Payment status unavailable";
   const paymentStatusLabel = humanizeEnum(paymentStatus);
   const isFullyPaid = remainingBalance <= 0 || paymentStatus.toLowerCase() === "fully paid";
@@ -79,7 +98,7 @@ export function ReservationDetailsModal({ open, title, reservation, actions, onP
   const isAdmin = localStorage.getItem("katana_role")?.toLowerCase() === "admin";
   const canRecordPayment = Boolean(reservation?.id) && remainingBalance > 0 && (
     reservation?.type !== "catering" ||
-    ["confirmed", "approved", "in_progress", "preparing", "pending_final_payment"].includes(reservation?.status?.toLowerCase() ?? "")
+    (reservation.can_record_payment ?? ["pending", "pending_approval", "confirmed", "approved", "in_progress", "preparing", "pending_final_payment"].includes(reservation?.status?.toLowerCase() ?? ""))
   ) && !["cancelled", "canceled", "declined", "rejected", "expired", "no-show", "no_show", "completed"].includes(reservation?.status?.toLowerCase() ?? "");
   const endpoint = useMemo(() => {
     if (!reservation?.id) return "";
@@ -167,10 +186,9 @@ export function ReservationDetailsModal({ open, title, reservation, actions, onP
 
   const paymentControls = !readOnly && reservation?.type === "catering" ? (
     <div className="rounded-[10px] border border-[#f1dede] bg-[#fffafa] p-4 text-sm text-[#4a4350]">
-      {["pending", "pending_approval"].includes(reservation.status?.toLowerCase() ?? "") &&
-      reservation.inquiry_status !== "contacted"
-        ? "Review the booking and contact the customer before recording payment."
-        : "Manual cash payments are recorded with the catering booking. Use the Record payment action to enter a payment and view its history."}
+      {reservation.can_record_payment ?? ["pending", "pending_approval", "confirmed", "approved", "in_progress", "preparing", "pending_final_payment"].includes(reservation.status?.toLowerCase() ?? "")
+        ? "Payments can be recorded while a request is pending. Recording payment does not approve the booking automatically."
+        : "Manual cash payments are recorded with the catering booking when payment is allowed. Use the Record payment action to enter a payment and view its history."}
     </div>
   ) : !readOnly && reservation ? (
     <div className="rounded-[10px] border border-[#f1dede] bg-[#fffafa] p-4">
@@ -268,7 +286,7 @@ export function ReservationDetailsModal({ open, title, reservation, actions, onP
     ? Number(reservation.net_paid)
     : paymentHistory.length > 0
       ? Math.max(paymentHistory.reduce((sum, payment) => sum + Number(payment.amount ?? 0), 0), 0)
-      : Number(reservation?.downpayment_amount ?? 0);
+      : legacyDownpayment;
   const totalValue = Number(reservation?.total_price ?? reservation?.package_total ?? ((remainingBalance + totalPaid) || 0));
   const progressPercent = Math.min(100, Math.max(0, (totalPaid / Math.max(totalValue, 1)) * 100));
 
@@ -483,7 +501,7 @@ export function ReservationDetailsModal({ open, title, reservation, actions, onP
                 <div className="mt-3 h-[8px] overflow-hidden rounded-full bg-[#eadfe1]"><div className="h-full rounded-full bg-[#2f8a62] transition-all" style={{ width: `${progressPercent}%` }} /></div>
                 <div className="mt-4 space-y-2 text-sm text-[#7b6f72]">
                   <div className="flex items-center justify-between gap-2"><span>Plan</span><strong className="text-[#1c1214]">{reservation?.payment_plan_percent ? `Pay ${reservation.payment_plan_percent}%` : reservation?.payment_plan ? humanizeEnum(reservation.payment_plan) : "N/A"}</strong></div>
-                  {reservation?.type === "catering" && <div className="flex items-center justify-between gap-2"><span>Required to confirm</span><strong className="text-[#1c1214]">{reservation.required_payment_amount == null ? "Needs staff review" : new Intl.NumberFormat("en-PH", { style: "currency", currency: "PHP" }).format(reservation.required_payment_amount)}</strong></div>}
+                  {reservation?.type === "catering" && <div className="flex items-center justify-between gap-2"><span>Required to confirm</span><strong className="text-[#1c1214]">{reservation.required_payment_amount == null ? "Unavailable" : new Intl.NumberFormat("en-PH", { style: "currency", currency: "PHP" }).format(reservation.required_payment_amount)}</strong></div>}
                   <div className="flex items-center justify-between gap-2"><span>Amount paid</span><strong className="text-[#1c1214]">{new Intl.NumberFormat("en-PH", { style: "currency", currency: "PHP" }).format(totalPaid)}</strong></div>
                   <div className="flex items-center justify-between gap-2"><span>Remaining</span><strong className="text-[#1c1214]">{new Intl.NumberFormat("en-PH", { style: "currency", currency: "PHP" }).format(remainingBalance)}</strong></div>
                 </div>
@@ -554,11 +572,15 @@ export function ReservationDetailsModal({ open, title, reservation, actions, onP
         </div>
 
         <div className="staff-details-footer">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <Button type="button" variant="outline" onClick={handlePrintReceipt} disabled={isPrintingReceipt}>
+          {footerHint ? <p className="staff-details-footer-hint">{footerHint}</p> : null}
+          <div className="staff-details-footer-row">
+            <Button type="button" variant="outline" className="!h-11" onClick={handlePrintReceipt} disabled={isPrintingReceipt || actionsLoading}>
               {isPrintingReceipt ? "Preparing receipt..." : "Print receipt"}
             </Button>
-            <div className="flex flex-wrap justify-end gap-2">{renderActions(actions)}<Button type="button" variant="outline" onClick={onClose}>Close</Button></div>
+            <div className="staff-details-footer-actions">
+              {renderActions(actions, actionsLoading)}
+              <Button type="button" variant="outline" className="!h-11" onClick={onClose} disabled={actionsLoading}>Close</Button>
+            </div>
           </div>
           {printError && <p className="mt-2 text-sm font-semibold text-red-700" role="alert">{printError}</p>}
         </div>
