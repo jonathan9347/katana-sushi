@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Download, Eye, Printer, RotateCcw } from "lucide-react";
+import { Download, Eye, RotateCcw } from "lucide-react";
 import { Link } from "react-router-dom";
 import TransactionDetailsModal, { PosHistoryTransaction } from "../../../components/pos/TransactionDetailsModal";
 import { Button } from "../../../components/ui/button";
@@ -243,7 +243,7 @@ export default function PosHistory() {
                 className="h-10 rounded-md border border-slate-300 px-3 text-sm"
                 inputMode="search"
                 enterKeyHint="search"
-                placeholder="Search # or customer"
+                placeholder="Search Txn ID, booking ID, or customer"
                 value={search}
                 onChange={(event) => { setSearch(event.target.value); setPage(1); }}
                 onKeyDown={blurPosInputOnEnter}

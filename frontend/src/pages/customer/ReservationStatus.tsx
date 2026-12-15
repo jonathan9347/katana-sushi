@@ -1,11 +1,13 @@
 import { CSSProperties, FormEvent, useEffect, useRef, useState } from "react";
-import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import axios from "axios";
+import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { ArrowLeft, ArrowRight, CalendarPlus, Check, CheckCircle2, Clock3, LoaderCircle, Search, XCircle, ReceiptText, ShoppingBag, Star } from "lucide-react";
 import { api } from "../../lib/api";
 import { formatManilaDate, formatManilaDateTime, formatTime12, manilaDateKey, todayManilaDateKey } from "../../lib/dateTime";
 import { formatCateringEventType } from "../../lib/reservationDetails";
 import { formatCateringPackageSnapshots } from "../../lib/cateringPackageSnapshot";
 import { humanizeEnum } from "../../lib/display";
+import { normalizeReferenceSearch } from "../../lib/referenceSearch";
 import "./ReservationStatus.css";
 
 type StatusResult = {
@@ -52,9 +54,21 @@ function formatCurrency(value: number) {
   }).format(value);
 }
 
+function isNotFoundError(error: unknown) {
+  return axios.isAxiosError(error) && error.response?.status === 404;
+}
+
 export default function ReservationStatus() {
+  const location = useLocation();
   const [searchParams] = useSearchParams();
   const [bookingId, setBookingId] = useState(searchParams.get("bookingId") ?? "");
+  const [pickupPhone, setPickupPhone] = useState(() => {
+    const state = location.state;
+    const statePhone = state && typeof state === "object" && "pickupPhone" in state
+      ? state.pickupPhone
+      : null;
+    return typeof statePhone === "string" ? statePhone : searchParams.get("phone") ?? "";
+  });
   const [result, setResult] = useState<StatusResult | null>(null);
   const [message, setMessage] = useState("");
   const [isLoading, setIsLoading] = useState(false);
@@ -102,20 +116,101 @@ export default function ReservationStatus() {
     event?.preventDefault();
     setMessage("");
     setResult(null);
-    const normalizedId = bookingId.trim().toUpperCase();
+    const normalizedId = bookingId.trim().toUpperCase().replace(/\s/g, "");
+    const compactId = normalizeReferenceSearch(normalizedId);
+    const isLegacyPickup = /^KTO[A-Z0-9]{4,}$/.test(compactId);
+    const isLegacyTable = /^KTN[A-Z0-9]{4,}$/.test(compactId);
+    const isLegacyCatering = /^CAT[A-Z0-9]{4,}$/.test(compactId);
+    const isShortReference = /^(?:P|C|R)[A-HJ-KM-NP-Z2-9]{4,8}$/.test(compactId);
+    const hasKnownPrefix = /^(?:P|C|R|KTO|KTN|CAT)/.test(compactId);
+    const isUnprefixedFragment = !hasKnownPrefix && /^[A-Z0-9]{4,}$/.test(compactId);
 
-    if (!/^KT[NO]-\d{8}-\d{4}$/.test(normalizedId) && !/^CAT-[A-Z0-9-]+$/.test(normalizedId)) {
-      setMessage("Enter a valid booking ID, like KTO-20260604-0001.");
+    if (!isLegacyPickup && !isLegacyTable && !isLegacyCatering && !isShortReference && !isUnprefixedFragment) {
+      setMessage("Enter a booking ID such as P-7K3QX9AB, C-7K3QX9AB, or R-7K3QX9AB.");
+      return;
+    }
+
+    const isPickup = compactId.startsWith("KTO") || compactId.startsWith("P");
+    const isCatering = compactId.startsWith("CAT") || compactId.startsWith("C");
+    const hasPhone = /^\d{1,11}$/.test(pickupPhone.trim());
+    if ((isPickup || (isUnprefixedFragment && pickupPhone.trim())) && !hasPhone) {
+      setMessage("Enter the phone number used for your pickup order.");
       return;
     }
 
     setBookingId(normalizedId);
     setIsLoading(true);
-    const startedAt = Date.now();
     const minimumLoad = new Promise<void>((resolve) => window.setTimeout(resolve, 2000));
     try {
       const bookingKey = normalizedId;
-      if (bookingKey.toUpperCase().startsWith("KTO-")) {
+      if (isUnprefixedFragment) {
+        const lookups: Array<{ request: Promise<StatusResult> }> = [
+          {
+            request: api.get<StatusResult>(`/api/reservations/status/${encodeURIComponent(bookingKey)}`)
+              .then((response) => response.data)
+          },
+          {
+            request: api.get<StatusResult>(`/api/catering/reservations/status/${encodeURIComponent(bookingKey)}`)
+              .then((response) => ({ ...response.data, is_catering: true }))
+          }
+        ];
+        if (hasPhone) {
+          lookups.push({
+            request: api.get<{
+              order: {
+                status: string;
+                payment_plan: "pay_now" | "pay_at_pickup";
+                payment_status: string;
+                ready_at: string | null;
+                pickup_time?: string | null;
+                total: number;
+                items: NonNullable<StatusResult["order_items"]>;
+              };
+            }>(`/api/takeout/orders/${encodeURIComponent(bookingKey)}`, { params: { phone: pickupPhone.trim() } })
+              .then((response) => ({
+                status: response.data.order.status,
+                payment_plan: response.data.order.payment_plan,
+                payment_status: response.data.order.payment_status,
+                ready_at: response.data.order.ready_at,
+                pickup_time: response.data.order.pickup_time,
+                total_price: response.data.order.total,
+                order_items: response.data.order.items,
+                is_takeout: true
+              }))
+          });
+        }
+
+        const outcomes = await Promise.allSettled(lookups.map(({ request }) => request));
+        await minimumLoad;
+        const matches: StatusResult[] = [];
+        let lookupFailed = false;
+        outcomes.forEach((outcome) => {
+          if (outcome.status === "fulfilled") {
+            matches.push(outcome.value);
+          } else if (!isNotFoundError(outcome.reason)) {
+            lookupFailed = true;
+          }
+        });
+        if (lookupFailed) {
+          setMessage("Unable to check booking status. Please try again.");
+          return;
+        }
+        if (matches.length > 1) {
+          setMessage("More than one booking matches. Enter the full booking ID.");
+          return;
+        }
+        if (matches.length === 1) {
+          setResult(matches[0]);
+          return;
+        }
+        setMessage(hasPhone
+          ? "Booking not found."
+          : "No table or catering booking matched. For pickup orders, enter the phone number used for pickup.");
+        return;
+      }
+
+      if (isPickup) {
+        const phone = pickupPhone.trim();
         const response = await api.get<{
           order: {
             status: string;
@@ -126,7 +221,7 @@ export default function ReservationStatus() {
             total: number;
             items: NonNullable<StatusResult["order_items"]>;
           };
-        }>(`/api/takeout/orders/${encodeURIComponent(bookingKey)}`);
+        }>(`/api/takeout/orders/${encodeURIComponent(bookingKey)}`, { params: { phone } });
         await minimumLoad;
         setResult({
           status: response.data.order.status,
@@ -140,16 +235,15 @@ export default function ReservationStatus() {
         });
         return;
       }
-      const isCatering = bookingKey.toUpperCase().startsWith("CAT-");
       const endpoint = isCatering
-        ? `/api/catering/reservations/status/${bookingKey}`
-        : `/api/reservations/status/${bookingKey}`;
+        ? `/api/catering/reservations/status/${encodeURIComponent(bookingKey)}`
+        : `/api/reservations/status/${encodeURIComponent(bookingKey)}`;
       const response = await api.get<StatusResult>(endpoint);
       await minimumLoad;
       setResult(isCatering ? { ...response.data, is_catering: true } : response.data);
-    } catch {
+    } catch (error) {
       await minimumLoad;
-      setMessage("Booking not found.");
+      setMessage(isNotFoundError(error) ? "Booking not found." : "Unable to check booking status. Please try again.");
     } finally {
       setIsLoading(false);
     }
@@ -344,6 +438,10 @@ export default function ReservationStatus() {
   const stageIndex = result?.status === "approved" ? 1 : result?.status === "ready" ? 2 : ["released", "completed"].includes(result?.status ?? "") ? 3 : 0;
   const terminalStatus = ["rejected", "declined", "cancelled", "canceled", "expired", "no_show", "no-show"].includes(result?.status ?? "");
   const loadingMessages = ["Finding your order…", "Checking with the kitchen…", "Rolling up your status…"];
+  const compactBookingId = normalizeReferenceSearch(bookingId);
+  const showPickupPhone = compactBookingId.startsWith("P")
+    || compactBookingId.startsWith("KTO")
+    || (!/^(?:C|R|CAT|KTN)/.test(compactBookingId) && /^[A-Z0-9]{4,}$/.test(compactBookingId));
 
   return (
     <main className="booking-status-page">
@@ -355,7 +453,21 @@ export default function ReservationStatus() {
         <p className="booking-eyebrow">Check booking status</p>
         <form onSubmit={checkStatus} className="booking-search-form">
           <label htmlFor="booking-id" className="booking-field-label">Booking ID</label>
-          <input id="booking-id" className="booking-id-input" value={bookingId} onChange={(event) => setBookingId(event.target.value)} placeholder="KTN-20260604-0001 or KTO-..." autoCapitalize="characters" />
+          <input id="booking-id" className="booking-id-input" value={bookingId} onChange={(event) => setBookingId(event.target.value)} placeholder="P-7K3QX9AB, C-7K3QX9AB, or R-7K3QX9AB" autoCapitalize="characters" />
+          {showPickupPhone && (
+            <>
+              <label htmlFor="pickup-phone" className="booking-field-label">Phone used for pickup</label>
+              <input
+                id="pickup-phone"
+                className="booking-id-input"
+                type="tel"
+                inputMode="numeric"
+                autoComplete="tel"
+                value={pickupPhone}
+                onChange={(event) => setPickupPhone(event.target.value)}
+              />
+            </>
+          )}
           <button className="booking-check-button" type="submit" disabled={isLoading}>
             {isLoading ? <LoaderCircle className="animate-spin" aria-hidden="true" /> : <Search aria-hidden="true" />}
             {isLoading ? "Checking status" : "Check status"}

@@ -88,6 +88,10 @@ function stylesheet(profile: PrintProfile, preview = false) {
     .logo { display: block; width: 100%; height: auto; margin: 0 auto; }
     .brand-name { margin-top: 1mm; text-align: center; font-size: ${scaledFont(11)}; font-weight: 700; letter-spacing: .2em; }
     .receipt-title { margin: 1mm 0 0; text-align: center; font-size: ${scaledFont(14)}; line-height: 1.25; font-weight: 700; letter-spacing: .06em; }
+    .receipt-transaction-id { margin: .7mm 0 0; color: #000; text-align: center; font-size: ${scaledFont(11)}; line-height: 1.2; overflow-wrap: anywhere; }
+    .receipt-transaction-id-long { font-size: ${scaledFont(8)}; }
+    .transaction-id-value { font-weight: 700; overflow-wrap: anywhere; word-break: normal; }
+    .payment-transaction-id { margin: 0; color: #000; text-align: right; font-size: ${scaledFont(9)}; line-height: 1.2; overflow-wrap: anywhere; }
     .order-title { font-size: ${scaledFont(16.5)}; letter-spacing: 0; }
     .not-a-receipt { width: max-content; max-width: 100%; margin: 1mm auto 2mm; border: 2px solid #000; padding: 0 5px; text-align: center; font-size: ${scaledFont(9)}; font-weight: 700; letter-spacing: .12em; }
     .inverse-block { margin: 2mm 0; padding: 2mm; background: #000; color: #fff; text-align: center; font-weight: 700; -webkit-print-color-adjust: exact; print-color-adjust: exact; }

@@ -14,6 +14,7 @@ import { api } from "../../../lib/api";
 import { getApiErrorMessage } from "../../../lib/errors";
 import { formatManilaDate, formatManilaDateTime, formatTime12, manilaDateKey, todayManilaDateKey } from "../../../lib/dateTime";
 import { humanizeEnum, shortRef } from "../../../lib/display";
+import { matchesReferenceSearch } from "../../../lib/referenceSearch";
 import { useToast } from "../../../hooks/useToast";
 import type { KitchenStation } from "../../../lib/kitchenStation";
 import { printDiningOrderSlip, type CommittedDiningOrder } from "../pos/DiningService";
@@ -498,10 +499,12 @@ export default function DineInReservations() {
   const todayKey = todayManilaDateKey();
   const tomorrowKey = manilaDateKey(new Date(new Date(`${todayKey}T00:00:00+08:00`).getTime() + 86400000));
   function matchesFilters(name: string, reference: string, status: string, date: string) {
-    const normalized = search.trim().toLowerCase();
+    const query = search.trim();
     const parsedDate = parseReservationDateTime(date);
     const day = parsedDate.dateKey === "no-date" ? "no-date" : parsedDate.dateKey;
-    const matchesSearch = !normalized || `${name} ${reference}`.toLowerCase().includes(normalized);
+    const matchesSearch = !query
+      || name.toLocaleLowerCase().includes(query.toLocaleLowerCase())
+      || matchesReferenceSearch(reference, query);
     const matchesStatus = statusFilter === "all"
       || (statusFilter === "needs_approval" && ["pending", "pending_approval"].includes(status))
       || (statusFilter === "confirmed" && ["confirmed", "approved", "seated", "preparing", "in_progress"].includes(status))

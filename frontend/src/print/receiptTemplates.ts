@@ -80,8 +80,29 @@ function logo(profile: PrintProfile, withFallback = true) {
   return `<div class="logo-wrap"><img class="receipt-logo" src="${RECEIPT_LOGO_DATA_URL}" width="${profile.logoWidthPx}" alt="Katana Sushi">${withFallback ? `<span class="receipt-logo-fallback">KATANA SUSHI</span>` : ""}</div>`;
 }
 
-function header(title: string, withLogo: boolean, profile: PrintProfile, titleClass = "receipt-title", withBrandName = withLogo) {
-  return `<header class="receipt-header">${withLogo ? `${logo(profile, withBrandName)}${withBrandName ? `<div class="brand-name">KATANA SUSHI</div>` : ""}` : ""}<h1 class="${titleClass}">${escapeHtml(title)}</h1></header>`;
+function transactionNumberText(value: string) {
+  if (value.length <= 18) return escapeHtml(value);
+
+  const firstDash = value.indexOf("-");
+  const secondDash = value.indexOf("-", firstDash + 1);
+  if (secondDash < 0) return escapeHtml(value);
+
+  return `${escapeHtml(value.slice(0, secondDash + 1))}<wbr>${escapeHtml(value.slice(secondDash + 1))}`;
+}
+
+function header(
+  title: string,
+  withLogo: boolean,
+  profile: PrintProfile,
+  titleClass = "receipt-title",
+  withBrandName = withLogo,
+  transactionNumber?: string | null
+) {
+  const transactionId = valueText(transactionNumber);
+  const transactionMarkup = transactionId
+    ? `<p class="receipt-transaction-id${transactionId.length > 18 ? " receipt-transaction-id-long" : ""}"><span class="transaction-id-label">Txn ID:</span> <strong class="transaction-id-value">${transactionNumberText(transactionId)}</strong></p>`
+    : "";
+  return `<header class="receipt-header">${withLogo ? `${logo(profile, withBrandName)}${withBrandName ? `<div class="brand-name">KATANA SUSHI</div>` : ""}` : ""}<h1 class="${titleClass}">${escapeHtml(title)}</h1>${transactionMarkup}</header>`;
 }
 
 function inverseBlock(value: string, className = "") {
@@ -202,8 +223,10 @@ function paymentHistoryRows(data: ReservationReceiptData) {
     const method = formatPaymentMethod(payment.method);
     const label = [stage, method].filter(Boolean).join(" · ");
     const reference = shortRef(payment.reference_number);
+    const transactionNumber = valueText(payment.transaction_number);
     return `<div class="payment-history-entry">${row(label, formatCurrency(Number(payment.amount)), false, true)}
       ${reference ? `<p class="payment-reference">Ref ${escapeHtml(reference)}</p>` : ""}
+      ${transactionNumber ? `<p class="payment-transaction-id">Txn ID: <strong>${transactionNumberText(transactionNumber)}</strong></p>` : ""}
     </div>`;
   }).join("");
 }
@@ -353,7 +376,7 @@ export function renderPaidReceipt(
     ? `Senior/PWD discount (${transaction.discount_guest_count} of ${transaction.guest_count} guests)`
     : "Senior/PWD discount";
 
-  return `${header("RECEIPT", true, profile, "receipt-title", false)}
+  return `${header("RECEIPT", true, profile, "receipt-title", false, transaction.transaction_number)}
     ${detailsLine(dateDetails(transaction.created_at), place, transaction.customer_name)}
     ${divider(true)}
     ${section("ITEMS", `${items}${charges}${divider()}`)}
@@ -408,9 +431,13 @@ export function renderCateringReceipt(
     row("Total", formatCurrency(options.total), true, true)
   ].join("");
   const payments = paymentHistoryRows(reservation);
+  const validPayments = (reservation.payment_history ?? []).filter((payment) =>
+    !["refund", "refund_downpayment", "cancellation"].includes(payment.payment_stage.toLowerCase())
+  );
+  const latestTransactionNumber = validPayments[validPayments.length - 1]?.transaction_number;
   const paymentSection = `${payments}${row("Amount paid", formatCurrency(options.totalPaid), true)}`;
 
-  return `${header("CATERING RECEIPT", true, profile)}
+  return `${header("CATERING RECEIPT", true, profile, "receipt-title", true, latestTransactionNumber)}
     ${inverseBlock(reservationPaymentStatus(reservation, options.totalPaid, options.remainingBalance, options.total), "status-block")}
     ${statusLine ? `<p class="booking-status">${escapeHtml(statusLine)}</p>` : ""}
     ${labelValue("BOOKING ID", bookingId)}

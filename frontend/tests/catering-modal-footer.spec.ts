@@ -251,6 +251,70 @@ test("pending booking keeps decline and payment when optional API flags are miss
   await expect(footer.locator("button:disabled")).toHaveCount(0);
 });
 
+test("catering booking search matches short booking IDs and payment Txn IDs without separators", async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem("katana_token", "playwright-token");
+    localStorage.setItem("katana_role", "admin");
+    localStorage.setItem("katana_user", JSON.stringify({
+      id: "admin-1",
+      email: "admin@example.test",
+      name: "Test Admin",
+      role: "admin"
+    }));
+  });
+  await page.route("**/api/**", async (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname === "/api/staff/catering/reservations" && route.request().method() === "GET") {
+      await route.fulfill({
+        json: {
+          reservations: [{
+            id: "booking-1",
+            reservation_id: "C-7K3QX9AB",
+            customer_name: "Searchable Catering Guest",
+            confirmed_date: "2099-01-10T00:00:00.000Z",
+            event_time: "12:00",
+            package_total: 10000,
+            total_price: 10000,
+            payment_plan: "downpayment",
+            payment_plan_percent: 50,
+            required_payment_amount: 5000,
+            required_amount: 5000,
+            amount_due_to_confirm: 0,
+            net_paid: 5000,
+            recorded_amount: 5000,
+            remaining_balance: 5000,
+            payment_status: "Partial",
+            status: "confirmed",
+            headcount: 30,
+            package: { name: "Sushi Station" },
+            payment_history: [{
+              id: "payment-1",
+              payment_stage: "downpayment",
+              method: "cash",
+              amount: 5000,
+              transaction_number: "M-2J3K4M5N"
+            }]
+          }]
+        }
+      });
+      return;
+    }
+    await route.fulfill({ json: {} });
+  });
+
+  await page.goto("/staff/catering");
+  const search = page.getByRole("searchbox", { name: "Search catering bookings" });
+  const booking = page.getByRole("button", { name: /C-7K3QX9AB Searchable Catering Guest/ });
+  await expect(booking).toBeVisible();
+  await search.fill("c 7k3");
+  await expect(booking).toBeVisible();
+  await search.fill("m 2j3 k4m");
+  await expect(booking).toBeVisible();
+  await search.fill("unknown");
+  await expect(booking).toHaveCount(0);
+  await expect(page.getByText("No catering bookings match these filters.")).toBeVisible();
+});
+
 for (const confirmationCase of [
   { action: "Decline request", dialog: "Decline request", state: states[0].state },
   { action: "Cancel event", dialog: "Cancel event", state: states[3].state },

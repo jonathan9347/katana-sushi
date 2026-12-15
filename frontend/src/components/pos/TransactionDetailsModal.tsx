@@ -1,9 +1,14 @@
+import { Printer } from "lucide-react";
+import { useToast } from "../../hooks/useToast";
+import { humanizeEnum, shortRef } from "../../lib/display";
+import { renderPaidReceipt } from "../../print/receiptTemplates";
+import { printReceiptDocument } from "../../pages/staff/pos/printLayout";
 import { Button } from "../ui/button";
+import { CopyReferenceButton } from "../ui/CopyReferenceButton";
 import { Dialog } from "../ui/dialog";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../ui/table";
 import { Link } from "react-router-dom";
 import { formatManilaDateTime } from "../../lib/dateTime";
-import { humanizeEnum, shortRef } from "../../lib/display";
 
 export type PosHistoryTransaction = {
   id: string;
@@ -62,6 +67,22 @@ export default function TransactionDetailsModal({
   onClose,
   onRefund
 }: TransactionDetailsModalProps) {
+  const { toast } = useToast();
+
+  function handlePrintReceipt() {
+    if (!transaction) return;
+    const started = printReceiptDocument({
+      key: `history-reprint:${transaction.id}`,
+      title: `Receipt ${transaction.transaction_number}`,
+      content: renderPaidReceipt(transaction),
+      onError: (error) => {
+        console.error("Transaction history receipt printing failed", error);
+        toast("The receipt could not be prepared for printing.", "error");
+      }
+    });
+    if (!started) toast("This receipt is already being prepared for printing.", "warning");
+  }
+
   return (
     <Dialog
       open={Boolean(transaction)}
@@ -72,6 +93,10 @@ export default function TransactionDetailsModal({
       {transaction && (
         <div className="grid gap-4">
           <div className="grid gap-2 rounded-md border border-slate-200 bg-slate-50 p-4 text-sm sm:grid-cols-2">
+            <div className="flex items-center gap-2">
+              <p>Txn ID: <strong className="break-all">{transaction.transaction_number}</strong></p>
+              <CopyReferenceButton value={transaction.transaction_number} />
+            </div>
             <p>Customer: <span className="font-semibold">{transaction.customer_name || "Walk-in"}</span></p>
             <p>Cashier: <span className="font-semibold">{transaction.cashier?.name ?? "Unknown"}</span></p>
             <p>Type: <span className="font-semibold">{transaction.label}</span></p>
@@ -134,6 +159,10 @@ export default function TransactionDetailsModal({
           </div>
 
           <div className="flex justify-end gap-2">
+            <Button type="button" variant="outline" onClick={handlePrintReceipt}>
+              <Printer className="mr-2 h-4 w-4" />
+              Print receipt
+            </Button>
             <Button type="button" variant="outline" onClick={onClose}>
               Close
             </Button>

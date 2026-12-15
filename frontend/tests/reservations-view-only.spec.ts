@@ -100,6 +100,12 @@ test("unified reservations page lists all three views and keeps pickup actions",
   const onTimeReservation = page.locator("li").filter({ hasText: "On-time Guest" });
   await expect(onTimeReservation.getByRole("status")).toHaveCount(0);
 
+  const reservationSearch = page.getByLabel("Search reservations");
+  await reservationSearch.fill("ktn dine test");
+  await expect(page.getByText("Test Guest")).toBeVisible();
+  await expect(page.getByText("On-time Guest")).toHaveCount(0);
+  await reservationSearch.fill("");
+
   const reservationsList = page.getByRole("region", { name: "Tables upcoming list" });
   await expect(reservationsList.getByRole("button", { name: "Dismiss ready notification" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Catering" })).toHaveCount(0);

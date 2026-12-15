@@ -9,6 +9,7 @@ import { formatManilaDate, manilaDateKey, todayManilaDateKey } from "../../lib/d
 import { formatDateTime, humanizeEnum, shortRef } from "../../lib/display";
 import { renderCateringReceipt } from "../../print/receiptTemplates";
 import { printReceiptDocument, printReceiptElement } from "../../pages/staff/pos/printLayout";
+import { CopyReferenceButton } from "./CopyReferenceButton";
 import "../../styles/staff-redesign.css";
 
 type ModalAction = {
@@ -511,14 +512,22 @@ export function ReservationDetailsModal({ open, title, reservation, actions, act
                 <h3 className="mb-3 text-[11.5px] font-black uppercase tracking-[0.14em] text-[#a82e27]">Payment History</h3>
                 {paymentHistory.length > 0 ? (
                   <div className="overflow-x-auto">
-                    <table className="staff-payment-table w-full min-w-[420px] border-collapse text-left text-sm">
-                      <thead><tr className="border-b border-[#f0eef3] text-[11px] font-black uppercase tracking-[0.08em] text-[#7b6f72]"><th className="pb-2 pr-3">Stage</th><th className="pb-2 pr-3">Method</th><th className="pb-2 pr-3">Reference</th><th className="pb-2 text-right">Amount</th></tr></thead>
+                    <table className="staff-payment-table w-full min-w-[560px] border-collapse text-left text-sm">
+                      <thead><tr className="border-b border-[#f0eef3] text-[11px] font-black uppercase tracking-[0.08em] text-[#7b6f72]"><th className="pb-2 pr-3">Stage</th><th className="pb-2 pr-3">Method</th><th className="pb-2 pr-3">Reference</th><th className="pb-2 pr-3">Txn ID</th><th className="pb-2 text-right">Amount</th></tr></thead>
                       <tbody>
                         {paymentHistory.map((payment) => (
                           <tr key={payment.id} className="border-b border-[#f0eef3] last:border-b-0">
                             <td className="py-2 pr-3 font-semibold text-[#1c1214]">{humanizeEnum(payment.payment_stage)}</td>
                             <td className="py-2 pr-3 text-[#4a4350]">{methodLabel(payment.method)}</td>
                             <td className="py-2 pr-3 text-[#7b6f72]"><span className="staff-payment-reference" title={payment.reference_number ?? "-"}>{shortRef(payment.reference_number)}</span></td>
+                            <td className="py-2 pr-3">
+                              {payment.transaction_number ? (
+                                <span className="inline-flex max-w-full items-center gap-1">
+                                  <strong className="break-all">{payment.transaction_number}</strong>
+                                  <CopyReferenceButton value={payment.transaction_number} />
+                                </span>
+                              ) : "—"}
+                            </td>
                             <td className="py-2 text-right font-extrabold text-[#1c1214]">{new Intl.NumberFormat("en-PH", { style: "currency", currency: "PHP" }).format(Number(payment.amount ?? 0))}</td>
                           </tr>
                         ))}

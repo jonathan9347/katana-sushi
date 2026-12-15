@@ -1,6 +1,8 @@
 import { expect, test, type Page } from "@playwright/test";
-import { renderBillSlip, renderCateringReceipt, renderOrderSlipPages, renderPaidReceipt } from "../src/print/receiptTemplates";
+import { renderBillSlip, renderCateringReceipt, renderOrderSlipPages, renderPaidReceipt, renderPrinterTestSlip } from "../src/print/receiptTemplates";
 import { RECEIPT_LOGO_DATA_URL } from "../src/print/receiptLogo";
+import { getPrintProfile } from "../src/print/printConfig";
+import { renderPrintPreviewDocument } from "../src/pages/staff/pos/printLayout";
 import { finishReceiptPrint } from "./printAssertions";
 
 const committedOrder = {
@@ -121,6 +123,7 @@ test("POS print templates use compact details, short labels, and word-safe item 
   expect(tableOrder).toContain("Admin");
   expect(tableOrder).not.toContain("Station subtotal");
   expect(tableOrder).not.toContain("End of order slip");
+  expect(tableOrder).not.toContain("Txn ID:");
 
   const takeoutOrder = {
     ...committedOrder,
@@ -174,12 +177,13 @@ test("POS print templates use compact details, short labels, and word-safe item 
   expect(bill).toContain("220.00");
   expect(bill).toContain("PHP 2,396.00");
   expect(bill).not.toContain("NOT A RECEIPT");
+  expect(bill).not.toContain("Txn ID:");
   expect(bill).not.toContain("KATANA SUSHI");
   expect(bill).not.toContain("PHP 220.00");
   expect((bill.match(/PHP /g) ?? [])).toHaveLength(1);
 
   const receipt = renderPaidReceipt({
-    transaction_number: "INTERNAL-42",
+    transaction_number: "T261211-042",
     transaction_type: "takeout",
     customer_name: "42",
     created_at: "2026-12-11T18:43:00+08:00",
@@ -196,19 +200,19 @@ test("POS print templates use compact details, short labels, and word-safe item 
     }]
   });
   expect(receipt).toContain("Takeout");
+  expect(receipt.replace(/<wbr>/g, "")).toContain("Txn ID:</span> <strong class=\"transaction-id-value\">T261211-042</strong>");
   expect(receipt).toContain("No. 42");
   expect(receipt).toContain("TOTAL");
   expect(receipt).toContain("Pay");
   expect(receipt).toContain("CASH");
   expect(receipt).toContain("Rcvd");
   expect(receipt).toContain("Chg");
-  expect(receipt).not.toContain("INTERNAL-42");
   expect(receipt).not.toContain("PAID");
   expect(receipt).not.toContain("KATANA SUSHI");
   expect((receipt.match(/PHP /g) ?? [])).toHaveLength(1);
 
   const tableReceipt = renderPaidReceipt({
-    transaction_number: "INTERNAL-1",
+    transaction_number: "D-7K3QX9AB",
     transaction_type: "dine_in",
     table_number_snapshot: 1,
     customer_name: "",
@@ -222,18 +226,34 @@ test("POS print templates use compact details, short labels, and word-safe item 
     items: [{ quantity: 1, name_snapshot: "California Roll", total_price: 220 }]
   });
   expect(tableReceipt).toContain("T1");
+  expect(tableReceipt.replace(/<wbr>/g, "")).toContain("Txn ID:</span> <strong class=\"transaction-id-value\">D-7K3QX9AB</strong>");
   expect(tableReceipt).toContain("Rcvd");
   expect(tableReceipt).toContain("Chg");
-  expect(tableReceipt).not.toContain("INTERNAL-1");
   expect(tableReceipt).not.toContain("details-customer");
 });
 
 test("catering receipt normalizes payment status and omits unavailable venue", () => {
   const content = renderCateringReceipt({
     type: "catering",
-    reference: "CAT-2026-001",
+    reference: "C-7K3QX9AB",
     customer_name: "Test Customer",
-    payment_status: "Fully Paid"
+    payment_status: "Fully Paid",
+    payment_history: [
+      {
+        id: "payment-1",
+        payment_stage: "downpayment",
+        method: "cash",
+        amount: 400,
+        transaction_number: "M-2J3K4M5N"
+      },
+      {
+        id: "payment-2",
+        payment_stage: "remaining_balance",
+        method: "cash",
+        amount: 400,
+        transaction_number: "MP-20261211-FF770F86C5E24ACB9C6174161F7C19C8"
+      }
+    ]
   }, {
     totalPaid: 800,
     remainingBalance: 0,
@@ -242,8 +262,66 @@ test("catering receipt normalizes payment status and omits unavailable venue", (
   });
 
   expect(content).toContain("FULLY PAID");
+  expect(content).toContain("BOOKING ID");
+  expect(content).toContain("C-7K3QX9AB");
+  expect(content.replace(/<wbr>/g, "")).toContain("Txn ID:</span> <strong class=\"transaction-id-value\">MP-20261211-FF770F86C5E24ACB9C6174161F7C19C8</strong>");
+  expect(content).toContain("Txn ID: <strong>M-2J3K4M5N</strong>");
+  expect(content.replace(/<wbr>/g, "")).toContain("Txn ID: <strong>MP-20261211-FF770F86C5E24ACB9C6174161F7C19C8</strong>");
   expect(content).toContain("PHP 800.00");
   expect(content).not.toContain("N/A");
+});
+
+test("short and legacy transaction numbers wrap within the 48 mm receipt without overlap", async ({ page }) => {
+  const profile = getPrintProfile();
+  const transaction = (transaction_number: string) => renderPaidReceipt({
+    transaction_number,
+    transaction_type: "dine_in",
+    created_at: "2026-12-11T18:43:00+08:00",
+    payment_method: "cash",
+    subtotal: 220,
+    tax: 0,
+    total: 220,
+    cash_received: 220,
+    change_due: 0,
+    items: [{ quantity: 1, name_snapshot: "California Roll", total_price: 220 }]
+  });
+  async function measure(transaction_number: string) {
+    await page.setContent(renderPrintPreviewDocument("Receipt", transaction(transaction_number), profile));
+    return page.locator(".receipt-transaction-id").evaluate((element) => {
+      const title = element.parentElement?.querySelector(".receipt-title");
+      const details = element.parentElement?.nextElementSibling;
+      const number = element.querySelector<HTMLElement>(".transaction-id-value");
+      const range = document.createRange();
+      if (number) range.selectNodeContents(number);
+      return {
+        idLineCount: new Set(Array.from(range.getClientRects()).map((rect) => Math.round(rect.top))).size,
+        idHeight: element.getBoundingClientRect().height,
+        idTop: element.getBoundingClientRect().top,
+        idBottom: element.getBoundingClientRect().bottom,
+        titleBottom: title?.getBoundingClientRect().bottom ?? 0,
+        detailsTop: details?.getBoundingClientRect().top ?? Number.POSITIVE_INFINITY,
+        color: number ? getComputedStyle(number).color : "",
+        fontSize: number ? Number.parseFloat(getComputedStyle(number).fontSize) : 0,
+        border: getComputedStyle(element).borderWidth
+      };
+    });
+  }
+
+  const short = await measure("T261211-042");
+  expect(short.idLineCount).toBe(1);
+  expect(short.idTop).toBeGreaterThanOrEqual(short.titleBottom);
+  expect(short.idBottom).toBeLessThanOrEqual(short.detailsTop);
+  expect(short.color).toBe("rgb(0, 0, 0)");
+  expect(short.fontSize).toBe(11);
+  expect(short.border).toBe("0px");
+
+  const legacy = await measure("KTN-20261211-FF770F86C5E24ACB9C6174161F7C19C8");
+  expect(legacy.idLineCount).toBe(2);
+  expect(legacy.fontSize).toBe(8);
+  expect(legacy.idHeight).toBeGreaterThan(short.idHeight);
+  expect(legacy.idTop).toBeGreaterThanOrEqual(legacy.titleBottom);
+  expect(legacy.idBottom).toBeLessThanOrEqual(legacy.detailsTop);
+  expect(renderPrinterTestSlip(profile)).not.toContain("Txn ID:");
 });
 
 test("embedded receipt logo decodes in the browser", async ({ page }) => {
@@ -551,7 +629,7 @@ test("takeout prints its kitchen slip before checkout and the receipt after paym
   const printFrame = page.locator('iframe[data-receipt-print-frame="true"]').last();
   await expect(printFrame).toHaveAttribute("title", `Receipt ${transactionNumber}`);
   const content = page.frameLocator(`iframe[data-receipt-print-frame="true"][title="Receipt ${transactionNumber}"]`);
-  await expect(content.locator("body")).not.toContainText(transactionNumber ?? "");
+  await expect(content.locator(".receipt-transaction-id")).toContainText(`Txn ID: ${transactionNumber}`);
   await expect(content.locator("body")).not.toContainText("PAID");
   await finishReceiptPrint(page);
 });

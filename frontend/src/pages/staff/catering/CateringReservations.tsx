@@ -14,6 +14,7 @@ import { getApiErrorMessage } from "../../../lib/errors";
 import { formatCateringEventType } from "../../../lib/reservationDetails";
 import { formatCateringPackageSnapshots } from "../../../lib/cateringPackageSnapshot";
 import { humanizeEnum, shortRef } from "../../../lib/display";
+import { matchesReferenceSearch } from "../../../lib/referenceSearch";
 import { renderCateringReceipt } from "../../../print/receiptTemplates";
 import { printReceiptDocument } from "../../../pages/staff/pos/printLayout";
 import { CateringManualPaymentDialog } from "./CateringManualPaymentDialog";
@@ -23,6 +24,7 @@ type PaymentHistoryItem = {
   payment_stage: string;
   method: string;
   amount: number;
+  transaction_number?: string | null;
   recorded_by_id?: string | null;
   note?: string | null;
   reference_number?: string | null;
@@ -187,6 +189,7 @@ export default function CateringReservations() {
   const [cursor, setCursor] = useState(() => new Date(`${today()}T00:00:00+08:00`));
   const [calendarOpen, setCalendarOpen] = useState(false);
   const [statusFilter, setStatusFilter] = useState("open");
+  const [search, setSearch] = useState("");
   const [activeReservation, setActiveReservation] = useState<CateringReservation | null>(null);
   const [isPrintingReceipt, setIsPrintingReceipt] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -278,12 +281,21 @@ export default function CateringReservations() {
         if (statusFilter === "completed") return reservation.status === "completed";
         return true;
       })
+      .filter((reservation) => {
+        const query = search.trim();
+        if (!query) return true;
+        if (reservation.customer_name.toLocaleLowerCase().includes(query.toLocaleLowerCase())) return true;
+        return matchesReferenceSearch([
+          reservation.reference,
+          ...(reservation.payment_history ?? []).map((payment) => payment.transaction_number)
+        ], query);
+      })
       .sort((a, b) =>
         manilaDateKey(a.date).localeCompare(manilaDateKey(b.date)) ||
         (a.time ?? "").localeCompare(b.time ?? "") ||
         a.reference.localeCompare(b.reference)
       );
-  }, [reservations, selectedDate, statusFilter]);
+  }, [reservations, selectedDate, statusFilter, search]);
 
   const pendingCount = reservations.filter((reservation) => reservation.status === "pending_approval").length;
   const activeCount = activeReservations.length;
@@ -651,6 +663,14 @@ export default function CateringReservations() {
                 <span className="self-center text-sm text-slate-600">
                   {selectedDate ? formatManilaDate(selectedDate) : "All event dates"}
                 </span>
+                <input
+                  type="search"
+                  aria-label="Search catering bookings"
+                  className="h-10 min-w-56 flex-1 rounded-md border border-slate-300 bg-white px-3 text-sm"
+                  placeholder="Search customer, booking ID, or Txn ID"
+                  value={search}
+                  onChange={(event) => setSearch(event.target.value)}
+                />
               </div>
 
               <div className="mt-5 grid gap-4">

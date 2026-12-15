@@ -59,9 +59,10 @@ test("cashier searches by order ID and completes preparing or ready pickups with
     if (url.pathname === "/api/pos/pickup-orders" && route.request().method() === "GET") {
       const search = url.searchParams.get("search") ?? "";
       searches.push(search);
-      const pickupOrder = search.includes("PREP") || search.toLowerCase().includes("preparing customer")
+      const normalizedSearch = search.replace(/[-\s]/g, "").toUpperCase();
+      const pickupOrder = normalizedSearch.includes("KTOPREP") || search.toLowerCase().includes("preparing customer")
         ? order("KTO-PREP-001", "preparing")
-        : search.includes("READY") || search.toLowerCase().includes("ready customer")
+        : normalizedSearch.includes("KTOREADY") || search.toLowerCase().includes("ready customer")
           ? order("KTO-READY-001", "ready")
           : null;
       await route.fulfill({ json: { orders: pickupOrder ? [pickupOrder] : [] } });
@@ -130,8 +131,12 @@ test("cashier searches by order ID and completes preparing or ready pickups with
   await page.getByRole("button", { name: "Pickup", exact: true }).click();
   const searchInput = page.getByLabel("Search pickup orders by customer or reference");
 
-  for (const [orderId, status] of [["KTO-PREP-001", "Preparing"], ["KTO-READY-001", "Ready for pickup"]] as const) {
-    await searchInput.fill(orderId);
+  for (const [searchValue, orderId, status] of [
+    ["kto prep 001", "KTO-PREP-001", "Preparing"],
+    ["KTO-READY-001", "KTO-READY-001", "Ready for pickup"]
+  ] as const) {
+    await searchInput.fill(searchValue);
+    await expect.poll(() => searches[searches.length - 1]).toBe(searchValue);
     const result = page.getByRole("dialog", { name: "Select pickup order" }).getByRole("button", { name: new RegExp(orderId) });
     await expect(result).toBeVisible();
     await result.click();
@@ -154,9 +159,10 @@ test("cashier searches by order ID and completes preparing or ready pickups with
     }
     await payment.getByRole("button", { name: "Complete payment" }).click();
     const receipt = await expectReceiptPrint(page, "Receipt POS-PICKUP-001");
+    await expect(receipt.locator("body")).toContainText("Txn ID: POS-PICKUP-001");
     if (orderId.includes("READY")) {
       await expect(receipt.locator("body")).toContainText("Senior/PWD discount");
-      await expect(receipt.locator("body")).toContainText("PHP 12.00");
+      await expect(receipt.locator("body")).toContainText("-12.00");
     }
     await finishReceiptPrint(page);
     await expect(page.getByRole("region", { name: "POS order builder" })).toBeVisible();
@@ -166,7 +172,7 @@ test("cashier searches by order ID and completes preparing or ready pickups with
     }
   }
 
-  expect(searches).toContain("KTO-PREP-001");
+  expect(searches).toContain("kto prep 001");
   expect(searches).toContain("KTO-READY-001");
   expect(completionRequests).toEqual([
     {

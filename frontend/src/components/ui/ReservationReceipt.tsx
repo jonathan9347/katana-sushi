@@ -6,6 +6,7 @@ import { formatCateringEventType, formatCurrencyPHP, formatStatus, formatVenueTy
 import { formatCateringPackageSnapshots } from "../../lib/cateringPackageSnapshot";
 import { formatDateTime, humanizeEnum, shortRef } from "../../lib/display";
 import { printReceiptElement } from "../../pages/staff/pos/printLayout";
+import { CopyReferenceButton } from "./CopyReferenceButton";
 import { Button } from "./button";
 
 export type ReservationProduct = {
@@ -32,6 +33,7 @@ type PaymentHistoryItem = {
   payment_stage: string;
   method: string;
   amount: number;
+  transaction_number?: string | null;
   recorded_by_id?: string | null;
   note?: string | null;
   reference_number?: string | null;
@@ -384,6 +386,7 @@ export function ReservationReceipt({ reservation, actions, paymentControls, show
                       <th className="py-2 pr-3">Stage</th>
                       <th className="py-2 pr-3">Method</th>
                       <th className="py-2 pr-3">Reference</th>
+                      <th className="py-2 pr-3">Txn ID</th>
                       <th className="py-2 text-right">Amount</th>
                     </tr>
                   </thead>
@@ -393,6 +396,14 @@ export function ReservationReceipt({ reservation, actions, paymentControls, show
                         <td className="py-2 pr-3 font-semibold">{formatReceiptPaymentStage(payment.payment_stage, isCatering)}</td>
                         <td className="py-2 pr-3">{formatPaymentMethod(payment.method)}</td>
                         <td className="py-2 pr-3" title={payment.reference_number ?? undefined}>{payment.reference_number ? shortRef(payment.reference_number) : payment.change_due ? `Change: ${money(payment.change_due)}` : "-"}</td>
+                        <td className="py-2 pr-3">
+                          {payment.transaction_number ? (
+                            <span className="inline-flex max-w-full items-center gap-1">
+                              <strong className="break-all">{payment.transaction_number}</strong>
+                              <CopyReferenceButton value={payment.transaction_number} />
+                            </span>
+                          ) : "—"}
+                        </td>
                         <td className="py-2 text-right font-semibold">{money(payment.amount)}</td>
                       </tr>
                     ))}
