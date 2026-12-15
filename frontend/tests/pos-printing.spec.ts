@@ -264,9 +264,9 @@ test("catering receipt normalizes payment status and omits unavailable venue", (
   expect(content).toContain("FULLY PAID");
   expect(content).toContain("BOOKING ID");
   expect(content).toContain("C-7K3QX9AB");
-  expect(content.replace(/<wbr>/g, "")).toContain("Txn ID:</span> <strong class=\"transaction-id-value\">MP-20261211-FF770F86C5E24ACB9C6174161F7C19C8</strong>");
+  expect(content).toContain("Txn ID:</span> <strong class=\"transaction-id-value\">KTN-1F7C19C8</strong>");
   expect(content).toContain("Txn ID: <strong>M-2J3K4M5N</strong>");
-  expect(content.replace(/<wbr>/g, "")).toContain("Txn ID: <strong>MP-20261211-FF770F86C5E24ACB9C6174161F7C19C8</strong>");
+  expect(content).toContain("Txn ID: <strong>KTN-1F7C19C8</strong>");
   expect(content).toContain("PHP 800.00");
   expect(content).not.toContain("N/A");
 });
@@ -316,11 +316,11 @@ test("short and legacy transaction numbers wrap within the 48 mm receipt without
   expect(short.border).toBe("0px");
 
   const legacy = await measure("KTN-20261211-FF770F86C5E24ACB9C6174161F7C19C8");
-  expect(legacy.idLineCount).toBe(2);
-  expect(legacy.fontSize).toBe(8);
-  expect(legacy.idHeight).toBeGreaterThan(short.idHeight);
+  expect(legacy.idLineCount).toBe(1);
+  expect(legacy.idHeight).toBe(short.idHeight);
   expect(legacy.idTop).toBeGreaterThanOrEqual(legacy.titleBottom);
   expect(legacy.idBottom).toBeLessThanOrEqual(legacy.detailsTop);
+  await expect(page.locator(".receipt-transaction-id")).toContainText("Txn ID: KTN-1F7C19C8");
   expect(renderPrinterTestSlip(profile)).not.toContain("Txn ID:");
 });
 
@@ -629,7 +629,7 @@ test("takeout prints its kitchen slip before checkout and the receipt after paym
   const printFrame = page.locator('iframe[data-receipt-print-frame="true"]').last();
   await expect(printFrame).toHaveAttribute("title", `Receipt ${transactionNumber}`);
   const content = page.frameLocator(`iframe[data-receipt-print-frame="true"][title="Receipt ${transactionNumber}"]`);
-  await expect(content.locator(".receipt-transaction-id")).toContainText(`Txn ID: ${transactionNumber}`);
+  await expect(content.locator(".receipt-transaction-id")).toContainText(`Txn ID: KTN-${transactionNumber?.slice(-8).toUpperCase()}`);
   await expect(content.locator("body")).not.toContainText("PAID");
   await finishReceiptPrint(page);
 });

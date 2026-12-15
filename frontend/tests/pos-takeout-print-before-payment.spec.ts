@@ -221,6 +221,7 @@ test("takeout payment prints the customer receipt once after the kitchen slip", 
   const receipt = await expectReceiptPrint(page, `Receipt ${transactionNumber}`);
   await expect(receipt.locator("body")).toContainText("TOTAL");
   await expect(receipt.locator("body")).not.toContainText(transactionNumber ?? "");
+  await expect(receipt.locator("body")).toContainText(`Txn ID: KTN-${transactionNumber?.slice(-8).toUpperCase()}`);
   await expect(page.getByText("Payment completed.")).toBeVisible();
   expect(await page.locator('iframe[data-receipt-print-frame="true"]').count()).toBe(1);
   expect(await page.evaluate(() => localStorage.getItem("test-print-count"))).toBe("2");

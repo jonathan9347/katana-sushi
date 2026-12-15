@@ -147,6 +147,7 @@ test("takeout checkout creates one immediate sale and receipt without entering d
   await expect(receiptLogo).toHaveJSProperty("complete", true);
   expect(await receiptLogo.evaluate((logo) => logo.naturalWidth)).toBeGreaterThan(0);
   await expect(receipt.locator("body")).not.toContainText(transactionNumber ?? "");
+  await expect(receipt.locator("body")).toContainText(`Txn ID: KTN-${transactionNumber?.slice(-8).toUpperCase()}`);
   await expect(receipt.locator("body")).toContainText("Takeout");
   await expect(receipt.locator("body")).toContainText("No. 42");
   await expect(receipt.locator("body")).toContainText("California Roll");

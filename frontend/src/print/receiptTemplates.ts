@@ -80,14 +80,12 @@ function logo(profile: PrintProfile, withFallback = true) {
   return `<div class="logo-wrap"><img class="receipt-logo" src="${RECEIPT_LOGO_DATA_URL}" width="${profile.logoWidthPx}" alt="Katana Sushi">${withFallback ? `<span class="receipt-logo-fallback">KATANA SUSHI</span>` : ""}</div>`;
 }
 
+function receiptTransactionNumber(value: string) {
+  return value.length > 12 ? `KTN-${value.slice(-8).toUpperCase()}` : value;
+}
+
 function transactionNumberText(value: string) {
-  if (value.length <= 18) return escapeHtml(value);
-
-  const firstDash = value.indexOf("-");
-  const secondDash = value.indexOf("-", firstDash + 1);
-  if (secondDash < 0) return escapeHtml(value);
-
-  return `${escapeHtml(value.slice(0, secondDash + 1))}<wbr>${escapeHtml(value.slice(secondDash + 1))}`;
+  return escapeHtml(receiptTransactionNumber(value));
 }
 
 function header(
@@ -98,9 +96,9 @@ function header(
   withBrandName = withLogo,
   transactionNumber?: string | null
 ) {
-  const transactionId = valueText(transactionNumber);
+  const transactionId = receiptTransactionNumber(valueText(transactionNumber));
   const transactionMarkup = transactionId
-    ? `<p class="receipt-transaction-id${transactionId.length > 18 ? " receipt-transaction-id-long" : ""}"><span class="transaction-id-label">Txn ID:</span> <strong class="transaction-id-value">${transactionNumberText(transactionId)}</strong></p>`
+    ? `<p class="receipt-transaction-id"><span class="transaction-id-label">Txn ID:</span> <strong class="transaction-id-value">${transactionNumberText(transactionId)}</strong></p>`
     : "";
   return `<header class="receipt-header">${withLogo ? `${logo(profile, withBrandName)}${withBrandName ? `<div class="brand-name">KATANA SUSHI</div>` : ""}` : ""}<h1 class="${titleClass}">${escapeHtml(title)}</h1>${transactionMarkup}</header>`;
 }
